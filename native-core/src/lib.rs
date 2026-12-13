@@ -3,6 +3,7 @@ mod douyin;
 mod links;
 mod model;
 mod mp4;
+mod x;
 
 use jni::{
     objects::{JByteArray, JObject, JString},
@@ -31,6 +32,7 @@ pub fn transform(operation: &str, input: &str, context: &str) -> Option<String> 
         "ratios" => model::encode(douyin::probe_ratios(input, context)),
         "biliView" => bilibili::view(input),
         "biliPlay" => bilibili::play(input, &parsed_context()),
+        "xMedia" => x::parse(input, &parsed_context()),
         _ => None,
     }
 }

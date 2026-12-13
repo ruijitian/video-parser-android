@@ -1,6 +1,6 @@
 # 视频解析 · Video Parser
 
-使用 **Rust 解析核心 + Kotlin / Miuix Compose 界面** 的轻量 Android 应用，支持抖音、哔哩哔哩单条公开视频解析，以及抖音公开图文提取与本地保存。
+使用 **Rust 解析核心 + Kotlin / Miuix Compose 界面** 的轻量 Android 应用，支持抖音、哔哩哔哩和 X（Twitter）单条公开视频解析，以及抖音、X 公开图文提取与本地保存。
 
 [编译指南](docs/BUILDING.md) · [使用说明](docs/USAGE.md) · [架构说明](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.md) · [更新记录](CHANGELOG.md) · [下载页面](https://github.com/ruijitian/video-parser-android/releases)
 
@@ -8,10 +8,11 @@
 
 ## 功能
 
-- 从分享文案提取抖音、B 站链接，支持短链接和 Android 分享入口。
+- 从分享文案提取抖音、B 站、X / Twitter 帖子链接，支持 Android 分享入口；抖音、B 站支持平台短链接。
 - 预览标题、作者和封面，选择平台实际返回的清晰度。
 - 抖音优先选择公开的无水印视频地址、图文原图地址；支持逐张或整组保存图片。
 - B 站支持官方网页账号密码登录，按账号权限获取 DASH 音视频并合并为 MP4。
+- X 支持公开视频的实际 MP4 尺寸选择、封面及公开图文原图保存；混合帖子可分别保存图片和视频。官方公开嵌入接口优先，必要时使用 FxTwitter 公开元数据接口回退（只发送帖子编号，不发送登录 Cookie）。
 - 下载进度、取消和本地历史记录；视频保存至系统媒体库，图片保存至 `Pictures/VideoParser`。
 - Miuix 扁平界面、圆形应用内图标，自动跟随系统深色模式。
 - Release 默认只打包 ARM64，启用 R8、资源裁剪和原生库压缩。
@@ -53,7 +54,7 @@ rustup target add --toolchain 1.100.1 aarch64-linux-android
 | Miuix 界面、官方 WebView 登录 | Kotlin / Compose |
 | HTTP、下载、媒体库、DASH 合成 | Kotlin / Android / OkHttp |
 
-本项目并非全部使用 Rust。当前应用版本为 **0.11.1 / 27**，Rust 桥接协议版本为 **0.11.0**。已验证的 ARM64 Release APK 为 **3,518,191 字节（约 3.36 MiB）**；其他 ABI、签名和工具环境可能使体积不同。性能优化主要来自减少重复请求、限制扫描、复用缓冲及进度节流，未承诺网络速度倍数。
+本项目并非全部使用 Rust。当前应用版本为 **0.12.0 / 28**，Rust 桥接协议版本为 **0.12.0**。默认生成约 3.4 MiB 的 ARM64 Release，具体大小及 SHA-256 以该版本 Release 附件为准；其他 ABI、签名和工具环境可能使体积不同。X 适配没有新增依赖库。性能优化主要来自减少重复请求、限制扫描、复用缓冲及进度节流，未承诺网络速度倍数。
 
 ## 使用范围与限制
 
@@ -74,5 +75,6 @@ rustup target add --toolchain 1.100.1 aarch64-linux-android
 - [compose-miuix-ui/miuix](https://github.com/compose-miuix-ui/miuix)：Miuix Compose UI。
 - [DLWangSan/douyin_parse](https://github.com/DLWangSan/douyin_parse)：抖音公开分享解析流程参考。
 - [NANblogink/bilibilidownloadtool](https://github.com/NANblogink/bilibilidownloadtool)：B 站视频下载流程参考。
+- [FxEmbed / FxTwitter](https://github.com/FxEmbed/FxEmbed)：X 公开帖子元数据回退服务；接口说明见 [FxEmbed API](https://docs.fxembed.com/api/introduction)。
 
 本应用的平台解析逻辑独立实现，没有把以上两个解析项目作为运行时服务，也未复制其解析或签名源码。上游声明与依赖许可列于 NOTICE；媒体内容的权利归原权利人。

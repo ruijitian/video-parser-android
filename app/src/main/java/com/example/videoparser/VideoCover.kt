@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import top.yukonga.miuix.kmp.basic.Text
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -90,10 +91,14 @@ internal fun normalizeCoverUrl(rawUrl: String?): String? {
         else -> raw
     }
     val uri = runCatching { URI(httpsUrl) }.getOrNull() ?: return null
-    return httpsUrl.takeIf {
+    val valid = httpsUrl.takeIf {
         uri.scheme.equals("https", ignoreCase = true) &&
             !uri.host.isNullOrBlank()
-    }
+    } ?: return null
+    // Thumbnails stay bounded; saving still uses the original image URL.
+    return if (uri.host.equals("pbs.twimg.com", ignoreCase = true) && uri.path.startsWith("/media/")) {
+        valid.toHttpUrlOrNull()?.newBuilder()?.setQueryParameter("name", "medium")?.build()?.toString()
+    } else valid
 }
 
 private fun loadCoverBitmap(
@@ -104,6 +109,7 @@ private fun loadCoverBitmap(
     val referer = when (platform) {
         VideoPlatform.BILIBILI -> "https://www.bilibili.com/"
         VideoPlatform.DOUYIN -> "https://www.douyin.com/"
+        VideoPlatform.X -> "https://x.com/"
     }
     val request = Request.Builder()
         .url(url)

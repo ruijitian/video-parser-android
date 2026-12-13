@@ -77,6 +77,7 @@ import com.example.videoparser.model.VideoInfo
 import com.example.videoparser.model.VideoPlatform
 import com.example.videoparser.parser.bilibili.BilibiliParser
 import com.example.videoparser.parser.douyin.DouyinParser
+import com.example.videoparser.parser.x.XParser
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -197,10 +198,11 @@ private fun VideoParserScreen(initial: String) {
         MediaDownloadRepository(context.applicationContext, client)
     }
     val douyinParser = remember(client) { DouyinParser(client) }
+    val xParser = remember(client) { XParser(client) }
     val scope = rememberCoroutineScope()
 
     var link by remember { mutableStateOf(initial) }
-    var status by remember { mutableStateOf("粘贴抖音或哔哩哔哩公开视频链接") }
+    var status by remember { mutableStateOf("粘贴抖音、哔哩哔哩或 X 公开视频 / 图文链接") }
     var video by remember { mutableStateOf<VideoInfo?>(null) }
     var busy by remember { mutableStateOf(false) }
     var downloadPercent by remember { mutableStateOf<Int?>(null) }
@@ -310,6 +312,10 @@ private fun VideoParserScreen(initial: String) {
                             label = "粘贴或输入视频链接",
                             useLabelAsPlaceholder = true
                         )
+                        Text(
+                            "X 优先使用官方公开接口，必要时向 FxTwitter 发送帖子编号获取公开媒体信息，不发送登录 Cookie。",
+                            Modifier.fillMaxWidth(), fontSize = 12.sp, color = palette.mutedText, lineHeight = 18.sp
+                        )
                         Button(
                             onClick = {
                                 scope.launch {
@@ -321,11 +327,14 @@ private fun VideoParserScreen(initial: String) {
                                         VideoLink.parse(link).fold(
                                             onSuccess = { parsed ->
                                                 parsingBilibili = parsed.platform == VideoPlatform.BILIBILI
-                                                if (parsed.platform == VideoPlatform.BILIBILI) {
-                                                    val cookie = withContext(Dispatchers.IO) { bilibiliSession.cookieHeader() }
-                                                    BilibiliParser(client, cookie).parse(parsed)
+                                                when (parsed.platform) {
+                                                    VideoPlatform.BILIBILI -> {
+                                                        val cookie = withContext(Dispatchers.IO) { bilibiliSession.cookieHeader() }
+                                                        BilibiliParser(client, cookie).parse(parsed)
+                                                    }
+                                                    VideoPlatform.DOUYIN -> douyinParser.parse(parsed)
+                                                    VideoPlatform.X -> xParser.parse(parsed)
                                                 }
-                                                else douyinParser.parse(parsed)
                                             },
                                             onFailure = { ParseResult.Failure(ParseFailure.INVALID_LINK) }
                                         )
@@ -334,7 +343,9 @@ private fun VideoParserScreen(initial: String) {
                                     when (result) {
                                         is ParseResult.Success -> {
                                             video = result.video
-                                            status = if (result.video.images.isNotEmpty()) {
+                                            status = if (result.video.images.isNotEmpty() && result.video.variants.isNotEmpty()) {
+                                                "解析完成 · " + result.video.images.size + " 张图片 · " + result.video.variants.size + " 个视频选项"
+                                            } else if (result.video.images.isNotEmpty()) {
                                                 "图文解析完成 · ${result.video.images.size} 张图片"
                                             } else {
                                                 "解析完成 · 可用 ${result.video.variants.size} 档清晰度"
@@ -365,7 +376,7 @@ private fun VideoParserScreen(initial: String) {
                                 link = ""
                                 video = null
                                 if (!downloading) downloadPercent = null
-                                status = "粘贴抖音或哔哩哔哩公开视频链接"
+                                status = "粘贴抖音、哔哩哔哩或 X 公开视频 / 图文链接"
                             }, modifier = Modifier.weight(1f)) { Text("清空", fontSize = 13.sp) }
                         }
                     }
@@ -412,20 +423,25 @@ private fun VideoParserScreen(initial: String) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text("解析结果", Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.mainText)
-                                PlatformBadge(if (info.platform == VideoPlatform.BILIBILI) "哔哩哔哩" else "抖音 · 无水印")
+                                PlatformBadge(when (info.platform) {
+                                    VideoPlatform.BILIBILI -> "哔哩哔哩"
+                                    VideoPlatform.DOUYIN -> "抖音 · 无水印"
+                                    VideoPlatform.X -> "X"
+                                })
                             }
-                            if (info.images.isEmpty()) {
+                            if (info.variants.isNotEmpty()) {
                                 VideoCoverPreview(
                                     coverUrl = info.coverUrl,
                                     platform = info.platform,
                                     client = client,
                                     contentDescription = info.title
                                 )
-                            } else {
+                            }
+                            if (info.images.isNotEmpty()) {
                                 Text("图文内容 · ${info.images.size} 张图片", fontSize = 13.sp, color = palette.mutedText)
                                 info.images.forEachIndexed { index, image ->
                                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                        VideoCoverPreview(image.url, VideoPlatform.DOUYIN, client, "${info.title} 第 ${index + 1} 张图片")
+                                        VideoCoverPreview(image.url, info.platform, client, "${info.title} 第 ${index + 1} 张图片")
                                         Button(
                                             onClick = {
                                                 scope.launch {
@@ -490,7 +506,7 @@ private fun VideoParserScreen(initial: String) {
                             InfoField("作者", info.author.ifBlank { "未知" })
                             InfoField(if (info.images.isEmpty()) "视频编号" else "作品编号", info.id, selectable = true)
                             DividerLine()
-                            if (info.images.isEmpty() && selectedVariant != null) {
+                            if (selectedVariant != null) {
                                 ResolutionSelector(
                                     variants = info.variants,
                                     selected = selectedVariant,
@@ -567,7 +583,7 @@ private fun VideoParserScreen(initial: String) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("支持范围", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.mainText)
                         Text(
-                            "支持公开视频；B站登录后会按账号权限请求可用清晰度。付费、DRM、直播和合集内容暂不支持。",
+                            "支持抖音、哔哩哔哩和 X 公开视频，以及抖音、X 公开图文；B站按账号权限获取清晰度。付费、DRM、直播、私密及合集内容暂不支持。",
                             Modifier.fillMaxWidth(),
                             fontSize = 12.sp,
                             color = palette.mutedText,

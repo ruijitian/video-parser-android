@@ -186,7 +186,11 @@ class MediaDownloadRepository(private val context: Context, private val client: 
 
     private fun request(uri: URI, platform: VideoPlatform, refererUrl: String?): Request {
         val referer = validatedDownloadReferer(refererUrl, platform)
-            ?: if (platform == VideoPlatform.BILIBILI) "https://www.bilibili.com/" else "https://www.douyin.com/"
+            ?: when (platform) {
+                VideoPlatform.BILIBILI -> "https://www.bilibili.com/"
+                VideoPlatform.DOUYIN -> "https://www.douyin.com/"
+                VideoPlatform.X -> "https://x.com/"
+            }
         return Request.Builder().url(uri.toString())
             .header("Referer", referer)
             .header("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
@@ -194,7 +198,7 @@ class MediaDownloadRepository(private val context: Context, private val client: 
     }
 
     private fun imageRequest(uri: URI): Request = Request.Builder().url(uri.toString())
-        .header("Referer", "https://www.douyin.com/")
+        .header("Referer", if (uri.host == "pbs.twimg.com") "https://x.com/" else "https://www.douyin.com/")
         .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
         .build()
 
@@ -280,7 +284,11 @@ class MediaDownloadRepository(private val context: Context, private val client: 
 }
 
 internal fun validatedDownloadReferer(raw: String?, platform: VideoPlatform): String? = raw?.let {
-    RustCore.url(it, if (platform == VideoPlatform.BILIBILI) "refererBilibili" else "refererDouyin")
+    RustCore.url(it, when (platform) {
+        VideoPlatform.BILIBILI -> "refererBilibili"
+        VideoPlatform.DOUYIN -> "refererDouyin"
+        VideoPlatform.X -> "refererX"
+    })
 }
 internal fun downloadCandidateUrls(variant: MediaVariant): List<String> =
     (listOf(variant.videoUrl) + variant.fallbackVideoUrls).distinct()

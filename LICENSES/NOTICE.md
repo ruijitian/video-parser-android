@@ -15,6 +15,10 @@ The platform parsers were independently implemented. No parser or signature sour
 
 ## Bundled dependencies and tooling
 
+X metadata parsing is independently implemented from public response schemas. Official X syndication is the preferred source; the public FxTwitter / FxEmbed API at https://api.fxtwitter.com is a runtime fallback for public post metadata. Only the post ID is sent (along with ordinary network headers/IP); platform account cookies are not forwarded. See [PRIVACY.md](../docs/PRIVACY.md). FxEmbed is an external service, not an embedded library, and its source is not copied or bundled. Service/API documentation: https://docs.fxembed.com/api/introduction ; upstream: https://github.com/FxEmbed/FxEmbed .
+
+The public yt-dlp Twitter extractor was consulted to confirm syndication response field names (https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/extractor/twitter.py). No yt-dlp source is copied into or bundled with this project; its license is not substituted by this repository's MIT license.
+
 - **compose-miuix-ui/miuix** (Miuix 0.4.9) provides the UI library under Apache-2.0.
   https://github.com/compose-miuix-ui/miuix
 - **Gradle Wrapper** retains its original Apache-2.0 headers. The Apache-2.0 text is included in [Apache-2.0.txt](Apache-2.0.txt).

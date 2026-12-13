@@ -1,6 +1,6 @@
 package com.example.videoparser.model
 
-enum class VideoPlatform { DOUYIN, BILIBILI }
+enum class VideoPlatform { DOUYIN, BILIBILI, X }
 
 data class MediaVariant(
     val id: String,

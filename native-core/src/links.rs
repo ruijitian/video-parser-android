@@ -26,6 +26,12 @@ static QUERY_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:modal_id|aweme_id)=([0-9]+)").unwrap());
 static BVID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/video/(BV[0-9A-Za-z]{10,})").unwrap());
+static X_STATUS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]{1,20})(?:/(?:video|photo)/[1-9][0-9]*)?/?$",
+    )
+    .unwrap()
+});
 
 pub fn host_matches(host: &str, roots: &[&str]) -> bool {
     roots.iter().any(|root| {
@@ -72,15 +78,22 @@ pub fn checked_url(raw: &str, policy: &str) -> Option<String> {
     }
     let host = url.host_str()?;
     let allowed = match policy {
-        "image" => host_matches(host, &IMAGE_HOSTS),
+        "image" => host_matches(host, &IMAGE_HOSTS) || host == "pbs.twimg.com",
+        "xImage" => host == "pbs.twimg.com",
+        "xStream" => host == "video.twimg.com",
         "douyin" => host_matches(host, &DOUYIN_STREAM_HOSTS),
         "biliStream" => host_matches(host, &["bilivideo.com", "bilivideo.cn"]),
         "stream" => {
             host_matches(host, &DOUYIN_STREAM_HOSTS)
                 || host_matches(host, &["bilivideo.com", "bilivideo.cn"])
+                || host == "video.twimg.com"
         }
         "refererDouyin" => host_matches(host, &["douyin.com", "iesdouyin.com"]),
         "refererBilibili" => host_matches(host, &["bilibili.com"]),
+        "refererX" => matches!(
+            host,
+            "x.com" | "www.x.com" | "twitter.com" | "www.twitter.com"
+        ),
         _ => false,
     };
     allowed.then_some(raw)
@@ -106,6 +119,14 @@ pub fn parse_link(input: &str) -> Value {
         .or_else(|| QUERY_ID.captures(url.query().unwrap_or("")))
         .map(|capture| capture[1].to_owned());
     match host {
+        "x.com" | "www.x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com"
+        | "mobile.x.com" => match X_STATUS.captures(url.path()) {
+            Some(capture) => {
+                let id = &capture[1];
+                json!({"platform":"X","uri":format!("https://x.com/i/status/{id}"),"id":id})
+            }
+            None => json!({"error":"请提供单条 X 帖子链接"}),
+        },
         "v.douyin.com" | "www.douyin.com" | "douyin.com" | "www.iesdouyin.com"
         | "iesdouyin.com"
             if url.path().len() > 1 =>
