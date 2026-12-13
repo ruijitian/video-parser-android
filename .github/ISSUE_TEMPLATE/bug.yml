@@ -1,0 +1,28 @@
+name: 问题反馈
+description: 解析、下载或界面问题（请先脱敏）
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本
+      placeholder: 例如 0.11.1
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 设备环境
+      description: Android、设备型号、WebView 版本和架构
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤、预期与实际结果
+      description: 解析问题可附公开分享链接；不要提交密码、Cookie、令牌或未脱敏日志。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 脱敏截图或日志

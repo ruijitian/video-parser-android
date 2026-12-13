@@ -1,0 +1,59 @@
+# 架构说明
+
+## 数据流
+
+```text
+分享文案 / Android 分享入口
+           ↓
+Kotlin 调度 → Rust 链接识别与 URL 检查
+           ↓
+Kotlin OkHttp 请求分享页 / 平台接口
+           ↓
+Rust H5 / JSON 解析 → 结构化视频或图文
+           ↓
+Kotlin 有限流探测 ↔ Rust MP4 宽高扫描与清晰度合并
+           ↓
+Miuix 展示结果和清晰度选项
+           ↓ 用户主动保存
+Kotlin 下载 / DASH 合成 / Android 媒体库 / 本地历史
+```
+
+本应用没有自建后端，不是全 Rust APK。Android 系统和 UI 代码保留 Kotlin，计算与结构解析通过 JNI 调用 Rust。
+
+## 目录
+
+| 目录 | 职责 |
+| --- | --- |
+| `app/src/main/java/.../MainActivity.kt` | Miuix UI、系统主题、交互和官方登录 WebView |
+| `app/src/main/java/.../parser/` | HTTP、重定向、重试、解析编排与播放流探测 |
+| `app/src/main/java/.../core/RustCore.kt` | JNI 加载、版本检查与 JSON DTO 桥接 |
+| `app/src/main/java/.../download/` | 媒体下载、进度、历史、媒体库及合成 |
+| `app/src/main/java/.../auth/` | B 站会话清洗、验证与 Keystore 加密 |
+| `native-core/src/links.rs` | 分享文本识别、平台和媒体 URL 约束 |
+| `native-core/src/douyin.rs` | H5 / JSON、原图、候选及清晰度合并 |
+| `native-core/src/bilibili.rs` | B 站 view / play / DASH 数据转换 |
+| `native-core/src/mp4.rs` | 有界 MP4 box 扫描与宽高识别 |
+| `native-core/src/lib.rs` | 操作分发与两个 JNI 入口 |
+| `scripts/build-rust.ps1` | Windows 主机与 Android ABI 编译 |
+| `app/src/test/`、`native-core/tests/` | JVM/JNI 和 Rust 契约回归 |
+
+## JNI 契约
+
+Rust 输出 JSON，Kotlin 通过 Gson 转换为 DTO；MP4 检查返回定长整数数组。应用版本 0.11.1，核心桥接协议版本 0.11.0；二者不要求一起升级，但修改桥接契约时必须同步版本检查、DTO 和测试。
+
+R8 必须保留 JNI 类与方法名，以及反射序列化需要的 DTO 字段和构造器。相关规则位于 `app/proguard-rules.pro`。只运行 Debug 测试不能覆盖 Release 混淆风险。
+
+## 性能与边界
+
+- 抖音成功解析缓存采用 60 秒 TTL 和最多 32 条 LRU。
+- B 站复用单次 DASH 响应的实际视频轨道，只补请求缺失档位。
+- 播放流探测限制候选、并发、读取段数与字节数，按 MP4 box 跳过大媒体区块。
+- Rust 对文本输入大小、JSON 嵌套和脚本扫描设限，避免损坏页面的重复扫描。
+- 下载复用 OkHttp 客户端，64 KiB 缓冲、取消检查和约 100 ms 进度节流；合成复用两轨缓冲。
+- 默认只编译 ARM64，Rust 保留 opt-level 3、thin LTO；Release 使用 R8 和资源裁剪。
+
+平台响应时间、CDN、网络和文件大小仍决定下载耗时。以上实现不构成固定加速倍数承诺。
+
+## 验证范围
+
+初始公开基线已有 64 项 JVM/JNI 测试、8 项 Rust 测试和 Release Lint / 构建验证记录。真实网络验证曾覆盖抖音多清晰度、图文与 B 站视频轨道下载；单次视频轨道下载不等同于 DASH 合成保存，JNI 设备检查也不等同于完整 UI 验收。后续验证以各次构建结果为准。

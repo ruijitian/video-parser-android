@@ -1,0 +1,124 @@
+use regex::Regex;
+use serde_json::{json, Value};
+use std::sync::LazyLock;
+use url::Url;
+
+pub const DOUYIN_STREAM_HOSTS: [&str; 6] = [
+    "douyinvod.com",
+    "snssdk.com",
+    "bytecdn.cn",
+    "bytecdn.com",
+    "douyincdn.com",
+    "zjcdn.com",
+];
+const IMAGE_HOSTS: [&str; 5] = [
+    "douyinpic.com",
+    "byteimg.com",
+    "bytecdn.cn",
+    "snssdk.com",
+    "ibytedtos.com",
+];
+static SHARE_SUFFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[,，][0-9]+(?:[.][0-9]+)?$").unwrap());
+static DOUYIN_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/(?:video|share/video|note|share/note)/([0-9]+)").unwrap());
+static QUERY_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:modal_id|aweme_id)=([0-9]+)").unwrap());
+static BVID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/video/(BV[0-9A-Za-z]{10,})").unwrap());
+
+pub fn host_matches(host: &str, roots: &[&str]) -> bool {
+    roots.iter().any(|root| {
+        host == *root
+            || host
+                .strip_suffix(root)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+fn authority(raw: &str) -> Option<&str> {
+    Some(
+        raw.split_once("//")?
+            .1
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or(""),
+    )
+}
+
+fn strict_url(raw: &str) -> Option<Url> {
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == char::from(92))
+    {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    if url.scheme() != "https" || authority(raw)?.contains('@') {
+        return None;
+    }
+    Some(url)
+}
+
+pub fn checked_url(raw: &str, policy: &str) -> Option<String> {
+    let raw = if policy == "image" && raw.starts_with("//") {
+        format!("https:{raw}")
+    } else {
+        raw.to_owned()
+    };
+    let url = strict_url(&raw)?;
+    if !raw.starts_with("https://") || authority(&raw)?.contains(':') {
+        return None;
+    }
+    let host = url.host_str()?;
+    let allowed = match policy {
+        "image" => host_matches(host, &IMAGE_HOSTS),
+        "douyin" => host_matches(host, &DOUYIN_STREAM_HOSTS),
+        "biliStream" => host_matches(host, &["bilivideo.com", "bilivideo.cn"]),
+        "stream" => {
+            host_matches(host, &DOUYIN_STREAM_HOSTS)
+                || host_matches(host, &["bilivideo.com", "bilivideo.cn"])
+        }
+        "refererDouyin" => host_matches(host, &["douyin.com", "iesdouyin.com"]),
+        "refererBilibili" => host_matches(host, &["bilibili.com"]),
+        _ => false,
+    };
+    allowed.then_some(raw)
+}
+
+pub fn parse_link(input: &str) -> Value {
+    let trimmed = input.trim();
+    let start = trimmed.to_ascii_lowercase().find("https://").unwrap_or(0);
+    let candidate = trimmed[start..].split_whitespace().next().unwrap_or("");
+    let no_suffix = SHARE_SUFFIX.replace(candidate, "");
+    let raw = no_suffix.trim_end_matches([
+        '，', ',', '。', '.', '！', '!', '？', '?', ')', '）', '】', ']',
+    ]);
+    let Some(url) = strict_url(raw) else {
+        return json!({"error":"请提供安全的 HTTPS 视频链接"});
+    };
+    if url.port().is_some_and(|port| port != 443) {
+        return json!({"error":"链接地址不安全"});
+    }
+    let host = url.host_str().unwrap_or("").trim_end_matches('.');
+    let id = DOUYIN_ID
+        .captures(url.path())
+        .or_else(|| QUERY_ID.captures(url.query().unwrap_or("")))
+        .map(|capture| capture[1].to_owned());
+    match host {
+        "v.douyin.com" | "www.douyin.com" | "douyin.com" | "www.iesdouyin.com"
+        | "iesdouyin.com"
+            if url.path().len() > 1 =>
+        {
+            json!({"platform":"DOUYIN","uri":raw,"id":id})
+        }
+        "b23.tv" | "bili2233.cn" if url.path().len() > 1 => {
+            json!({"platform":"BILIBILI","uri":raw,"id":null})
+        }
+        "bilibili.com" | "www.bilibili.com" => match BVID.captures(url.path()) {
+            Some(capture) => json!({"platform":"BILIBILI","uri":raw,"id":capture[1].to_owned()}),
+            None => json!({"error":"请提供单个视频页面链接"}),
+        },
+        _ => json!({"error":"暂不支持该平台"}),
+    }
+}

@@ -1,0 +1,35 @@
+# Local IDE, SDK and build state
+.idea/
+*.iml
+.gradle/
+.kotlin/
+**/build/
+**/target/
+local.properties
+.DS_Store
+Thumbs.db
+
+# Private signing material, local credentials and captured account data
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+signing.properties
+.env
+.env.*
+!.env.example
+cookies.txt
+cookies.json
+credentials.json
+
+# Generated deliveries and diagnostics (wrapper JAR and Cargo.lock stay tracked)
+*.apk
+*.aab
+*.log
+*.hprof
+/work/
+/outputs/
+/backup/

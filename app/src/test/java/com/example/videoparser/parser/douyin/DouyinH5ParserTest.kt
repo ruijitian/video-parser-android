@@ -1,0 +1,390 @@
+package com.example.videoparser.parser.douyin
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import com.google.gson.JsonParser
+import com.example.videoparser.link.VideoLink
+import com.example.videoparser.model.ParseResult
+import com.example.videoparser.model.VideoPlatform
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.Cookie
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.IOException
+import java.net.URI
+
+class DouyinH5ParserTest {
+    @Test fun parsesSharedImageNotesAndExtractsOnlyApprovedImageHosts() = runBlocking {
+        val id = "7718249055864265691"
+        val page = """<script>"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"图文测试","author":{"nickname":"测试作者"},"image_post_info":{"images":[{"id":"a","url_list":["https://p3.douyinpic.com/one.jpg","https://evil.example/steal.jpg"]},{"id":"b","url_list":["https://p9-sign.byteimg.com/two.webp"]}]}}]}</script>"""
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            when (chain.request().url.host) {
+                "v.douyin.com" -> response(chain.request(), 302, "").newBuilder()
+                    .header("Location", "https://www.iesdouyin.com/share/note/$id/")
+                    .build()
+                "www.iesdouyin.com" -> response(chain.request(), 200, page)
+                else -> error("unexpected request: ${chain.request().url}")
+            }
+        }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://v.douyin.com/GNgrHniPm_g/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected image note success but got $result", result is ParseResult.Success)
+        val info = (result as ParseResult.Success).video
+        assertEquals("图文测试", info.title)
+        assertEquals("测试作者", info.author)
+        assertEquals(listOf("https://p3.douyinpic.com/one.jpg", "https://p9-sign.byteimg.com/two.webp"), info.images.map { it.url })
+        assertTrue(info.variants.isEmpty())
+    }
+
+    @Test fun fallsBackToPublicSlidesInfoWhenTheNotePageHasNoEmbeddedData() = runBlocking {
+        val id = "7718249055864265691"
+        val apiJson = """{"aweme_details":[{"aweme_id":"$id","desc":"API 图文","image_post_info":{"images":[{"url_list":["https://p3.douyinpic.com/original.jpg"]}]}}]}"""
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            if (chain.request().url.encodedPath.contains("slidesinfo") || chain.request().url.encodedPath.contains("iteminfo")) {
+                val idParameter = if (chain.request().url.encodedPath.contains("slidesinfo")) "aweme_ids" else "item_ids"
+                assertEquals(id, chain.request().url.queryParameter(idParameter))
+                response(chain.request(), 200, apiJson)
+            } else response(chain.request(), 200, "<html>动态页面</html>")
+        }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/note/$id/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected API note success but got $result", result is ParseResult.Success)
+        assertEquals("https://p3.douyinpic.com/original.jpg", (result as ParseResult.Success).video.images.single().url)
+    }
+
+    @Test fun prefersOriginalImageUrlsOverDownloadAndDisplayVariants() = runBlocking {
+        val id = "7718249055864265691"
+        val page = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"原图测试","image_post_info":{"images":[{"id":"photo-1","download_url_list":["https://p9-sign.byteimg.com/download.jpg"],"url_list":["https://p3.douyinpic.com/preview.jpg"],"display_image":{"url_list":["https://p3.douyinpic.com/display.jpg"]},"origin_image":{"url_list":["https://p4.douyinpic.com/original.jpg","https://p3.douyinpic.com/original-mirror.jpg"]}}]}}]}}</script>"""
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            response(chain.request(), 200, page)
+        }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/note/$id/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected image note success but got $result", result is ParseResult.Success)
+        val image = (result as ParseResult.Success).video.images.single()
+        assertEquals("https://p4.douyinpic.com/original.jpg", image.url)
+        assertEquals(
+            listOf(
+                "https://p3.douyinpic.com/original-mirror.jpg",
+                "https://p3.douyinpic.com/display.jpg",
+                "https://p3.douyinpic.com/preview.jpg"
+            ),
+            image.fallbackUrls
+        )
+    }
+
+    @Test fun readsLabelOriginImagesFirstAndNeverUsesDownloadOnlyUrls() {
+        val item = JsonParser.parseString(
+            """{"images":[{"id":"preview","url_list":["https://p3.douyinpic.com/watermarked-preview.jpg"]}],"image_infos":[{"id":"origin","label_origin":{"url_list":["https://p3.douyinpic.com/source-small.jpg","https://p4.douyinpic.com/source-large.jpg"]}}]}"""
+        ).asJsonObject
+
+        val images = extractDouyinImages(item)
+
+        assertEquals(1, images.size)
+        assertEquals("https://p3.douyinpic.com/source-small.jpg", images.single().url)
+        assertEquals(listOf("https://p4.douyinpic.com/source-large.jpg"), images.single().fallbackUrls)
+    }
+
+    @Test fun extractsThePublicItemFromH5ShareResponse() {
+        val html = javaClass.getResource("/douyin/share-video.html")!!.readText()
+        val item = parseDouyinH5Item(html)
+        assertNotNull(item)
+        assertEquals("7718019863353473265", item!!["aweme_id"].asString)
+        assertEquals("公开视频测试标题", item["desc"].asString)
+        assertEquals("公开视频作者", item["author"].asJsonObject["nickname"].asString)
+        assertEquals("https://aweme.snssdk.com/video/sample.mp4?token=fixture", item["video"].asJsonObject["play_addr"].asJsonObject["url_list"].asJsonArray[0].asString)
+    }
+
+    @Test fun rejectsMalformedOrMissingH5Response() {
+        assertNull(parseDouyinH5Item("<html>no video response</html>"))
+        assertNull(parseDouyinH5Item("<script>\"videoInfoRes\":{broken}</script>"))
+    }
+
+    @Test fun exposesBitRateChoicesAsMatchingNoWatermarkUrls() = runBlocking {
+        val id = "1234567890123456789"
+        val page = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"多清晰度测试","author":{"nickname":"测试作者"},"video":{"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]},"bit_rate":[{"gear_name":"adapt_lowest_1080_1","bit_rate":1800000,"play_addr":{"width":1080,"height":1920,"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=1080p&line=0","https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=1080p&line=1"]}},{"gear_name":"adapt_lowest_720_1","bit_rate":900000,"play_addr":{"width":720,"height":1280,"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]}}]}}]}}</script>"""
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            response(chain.request(), 200, page)
+        }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/video/$id/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected success but got $result", result is ParseResult.Success)
+        val variants = (result as ParseResult.Success).video.variants
+        assertEquals(listOf("1080P", "720P"), variants.map { it.label })
+        assertEquals(
+            listOf(
+                "https://aweme.snssdk.com/aweme/v1/play/?video_id=$id&ratio=1080p&line=0",
+                "https://aweme.snssdk.com/aweme/v1/play/?video_id=$id&ratio=720p&line=0"
+            ),
+            variants.map { it.videoUrl }
+        )
+        assertEquals(
+            listOf("https://aweme.snssdk.com/aweme/v1/play/?video_id=$id&ratio=1080p&line=1"),
+            variants.first().fallbackVideoUrls
+        )
+    }
+
+    @Test fun supplementsIncompleteBitRateChoicesFromDistinctPlayAddressRatios() = runBlocking {
+        val id = "1234567890123456789"
+        val addressUrls = listOf(
+            "https://v3-web.douyinvod.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0",
+            "https://v5-web.douyincdn.com/aweme/v1/playwm/?video_id=$id&ratio=1080p&line=2",
+            "https://v3-web.bytecdn.com/aweme/v1/playwm/?video_id=$id&ratio=1440p&line=0",
+            "https://v5-dy-o.zjcdn.com/aweme/v1/playwm/?video_id=$id&ratio=2160p&line=0"
+        ).joinToString(",") { "\"$it\"" }
+        val bitRateUrls = listOf(0, 1).joinToString(",") { line ->
+            "\"https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=1080p&line=$line\""
+        }
+        val page = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"多档补全测试","video":{"play_addr":{"width":3840,"height":2160,"url_list":[$addressUrls]},"bit_rate":[{"gear_name":"adapt_lowest_1080_1","bit_rate":1800000,"play_addr":{"width":1080,"height":1920,"url_list":[$bitRateUrls]}}]}}]}}</script>"""
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain -> response(chain.request(), 200, page) }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/video/$id/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected success but got $result", result is ParseResult.Success)
+        val variants = (result as ParseResult.Success).video.variants
+        assertEquals(listOf("4K", "2K", "1080P", "720P"), variants.map { it.label })
+        assertEquals(
+            listOf(
+                "https://v5-dy-o.zjcdn.com/aweme/v1/play/?video_id=$id&ratio=2160p&line=0",
+                "https://v3-web.bytecdn.com/aweme/v1/play/?video_id=$id&ratio=1440p&line=0",
+                "https://aweme.snssdk.com/aweme/v1/play/?video_id=$id&ratio=1080p&line=0",
+                "https://v3-web.douyinvod.com/aweme/v1/play/?video_id=$id&ratio=720p&line=0"
+            ),
+            variants.map { it.videoUrl }
+        )
+        assertEquals(
+            listOf(
+                "https://aweme.snssdk.com/aweme/v1/play/?video_id=$id&ratio=1080p&line=1",
+                "https://v5-web.douyincdn.com/aweme/v1/play/?video_id=$id&ratio=1080p&line=2"
+            ),
+            variants[2].fallbackVideoUrls
+        )
+    }
+
+    @Test fun fetchesPublicVideoDetailsForMissingQualityOptionsAndDeduplicatesByResolution() = runBlocking {
+        val id = "1234567890123456789"
+        val page = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"分享页标题","video":{"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]},"bit_rate":[{"gear_name":"normal_720_0","bit_rate":1200000,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]}}]}}]}}</script>"""
+        val candidates = listOf(
+            """{"gear_name":"ame_bvc1_vip_direct_vs_r1_adapt_lower_4_1","bit_rate":8400000,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=2160p&line=0"]}}""",
+            """{"gear_name":"ame_bvc1_vip_direct_vs_r1_adapt_lower_1440_1","bit_rate":5600000,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=1440p&line=0"]}}""",
+            """{"gear_name":"normal_1080_0","bit_rate":4000000,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=1080p&line=0"]}}""",
+            """{"gear_name":"adapt_lowest_1080_1","bit_rate":1800000,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=1080p&line=1"]}}""",
+            """{"gear_name":"normal_720_0","bit_rate":2200000,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=2"]}}""",
+            """{"gear_name":"normal_540_0","bit_rate":1000000,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=540p&line=0"]}}"""
+        ).joinToString(",")
+        val detail = """{"status_code":0,"aweme_detail":{"aweme_id":"$id","video":{"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]},"bit_rate":[$candidates]}}}"""
+        var detailRequests = 0
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val request = chain.request()
+            if (request.url.host == "api.amemv.com") {
+                detailRequests++
+                assertEquals("/aweme/v1/aweme/detail/", request.url.encodedPath)
+                assertEquals(id, request.url.queryParameter("aweme_id"))
+                response(request, 200, detail)
+            } else response(request, 200, page)
+        }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/video/$id/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected success but got $result", result is ParseResult.Success)
+        val info = (result as ParseResult.Success).video
+        assertEquals("分享页标题", info.title)
+        assertEquals(1, detailRequests)
+        assertEquals(listOf("4K", "2K", "1080P", "720P", "540P"), info.variants.map { it.label })
+        assertTrue(info.variants[2].fallbackVideoUrls.any { it.endsWith("ratio=1080p&line=1") })
+        assertTrue(info.variants[3].fallbackVideoUrls.any { it.endsWith("ratio=720p&line=0") })
+        assertEquals(
+            "https://aweme.snssdk.com/aweme/v1/play/?video_id=$id&ratio=2160p&line=0",
+            info.variants.first().videoUrl
+        )
+    }
+    @Test fun reportsOnlyTheSingleSourceWhenPublicBitRatesAreMissing() = runBlocking {
+        val id = "1234567890123456789"
+        val page = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"单源测试","video":{"width":2560,"height":1432,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]},"bit_rate":null}}]}}</script>"""
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            response(chain.request(), 200, page)
+        }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/video/$id/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected success but got $result", result is ParseResult.Success)
+        val variants = (result as ParseResult.Success).video.variants
+        assertEquals(1, variants.size)
+        assertEquals("无水印 · 2560 × 1432", variants.single().label)
+    }
+
+    @Test fun retriesSharePageWhenInitialResponseHasNoVideoAndKeepsShareQuery() = runBlocking {
+        val firstPage = "<script>window._ROUTER_DATA={\"itemId\":\"1234567890123456789\"}</script>"
+        val secondPage = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"1234567890123456789","desc":"公开测试","author":{"nickname":"作者"},"video":{"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=1234567890123456789&ratio=720p&line=0"]}}}]}}</script>"""
+        assertNotNull(parseDouyinH5Item(secondPage))
+        val shareRequests = mutableListOf<okhttp3.Request>()
+        val observedRequests = mutableListOf<okhttp3.Request>()
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val request = chain.request()
+            observedRequests += request
+            val url = request.url
+            val response = when {
+                url.host == "www.douyin.com" -> response(request, 200, "<html></html>")
+                url.host == "v.douyin.com" -> response(request, 302, "").newBuilder()
+                    .header("Location", "https://www.iesdouyin.com/share/video/1234567890123456789/?share_sign=keep-me")
+                    .build()
+                url.host == "api.amemv.com" -> response(request, 404, "")
+                url.host == "www.iesdouyin.com" -> {
+                    shareRequests += request
+                    if (shareRequests.size == 1) {
+                        response(request, 200, firstPage).newBuilder().header("Set-Cookie", "ttwid=anon; Domain=.iesdouyin.com; Path=/").build()
+                    } else response(request, 200, secondPage)
+                }
+                else -> error("Unexpected host: ${url.host}")
+            }
+            response
+        }).build()
+
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://v.douyin.com/TfQp67wl3Nw/"), null)
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected a successful parse but got $result; requests=${observedRequests.map { it.url }}", result is ParseResult.Success)
+        assertEquals(2, shareRequests.size)
+        assertEquals("share_sign=keep-me", shareRequests.first().url.encodedQuery)
+        val parsed = (result as ParseResult.Success).video.variants.single()
+        assertEquals("https://www.iesdouyin.com/share/video/1234567890123456789/", parsed.refererUrl)
+        assertEquals(
+            "https://aweme.snssdk.com/aweme/v1/play/?video_id=1234567890123456789&ratio=1080p&line=0",
+            parsed.videoUrl
+        )
+        assertEquals("无水印", parsed.label)
+    }
+
+    @Test fun retriesTransientSharePageFailureWithinOneParseAction() = runBlocking {
+        val id = "1234567890123456789"
+        val page = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"重试测试","video":{"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]}}}]}}</script>"""
+        var attempts = 0
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            if (chain.request().url.host == "api.amemv.com") response(chain.request(), 404, "")
+            else {
+                attempts++
+                if (attempts == 1) response(chain.request(), 503, "<html>temporarily unavailable</html>")
+                else response(chain.request(), 200, page)
+            }
+        }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/video/$id/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected success after an automatic retry but got $result", result is ParseResult.Success)
+        assertEquals(2, attempts)
+    }
+
+    @Test fun retriesInterruptedSharePageRequestWithinOneParseAction() = runBlocking {
+        val id = "1234567890123456789"
+        val page = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"连接重试测试","video":{"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]}}}]}}</script>"""
+        var attempts = 0
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            if (chain.request().url.host == "api.amemv.com") response(chain.request(), 404, "")
+            else {
+                attempts++
+                if (attempts == 1) throw IOException("temporary connection reset")
+                response(chain.request(), 200, page)
+            }
+        }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/video/$id/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected success after an automatic retry but got $result", result is ParseResult.Success)
+        assertEquals(2, attempts)
+    }
+
+    @Test fun retriesTemporaryShortLinkFailureBeforeResolvingTheSharePage() = runBlocking {
+        val id = "1234567890123456789"
+        val page = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"短链重试测试","video":{"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]}}}]}}</script>"""
+        var shortLinkAttempts = 0
+        var sharePageRequests = 0
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            when (chain.request().url.host) {
+                "v.douyin.com" -> {
+                    shortLinkAttempts++
+                    if (shortLinkAttempts == 1) response(chain.request(), 503, "<html>temporary failure</html>")
+                    else response(chain.request(), 302, "").newBuilder()
+                        .header("Location", "https://www.iesdouyin.com/share/video/$id/")
+                        .build()
+                }
+                "www.iesdouyin.com" -> {
+                    sharePageRequests++
+                    response(chain.request(), 200, page)
+                }
+                "api.amemv.com" -> response(chain.request(), 404, "")
+                else -> error("Unexpected host: ${chain.request().url.host}")
+            }
+        }).build()
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://v.douyin.com/example/"), null)
+
+        val result = DouyinParser(client).parse(link)
+
+        assertTrue("expected success after retrying the short link but got $result", result is ParseResult.Success)
+        assertEquals(2, shortLinkAttempts)
+        assertEquals(1, sharePageRequests)
+    }
+
+    @Test fun retriesInitiallyEmptySharePageUntilFirstParseSucceedsAndCachesResult() = runBlocking {
+        val id = "1234567890123456789"
+        val page = """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"会话复用测试","video":{"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=$id&ratio=720p&line=0"]}}}]}}</script>"""
+        var attempts = 0
+        val cookieHeaders = mutableListOf<String?>()
+        val cookieJar = InMemoryDouyinCookieJar()
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val request = chain.request()
+            if (request.url.host == "api.amemv.com") {
+                response(request, 404, "")
+            } else {
+                attempts++
+                val loadedCookies = cookieJar.loadForRequest(request.url)
+                cookieHeaders += loadedCookies.joinToString("; ") { "${it.name}=${it.value}" }
+                val hasSessionCookie = loadedCookies.any { it.name == "ttwid" }
+                val reply = if (attempts <= 3 || !hasSessionCookie) {
+                    response(request, 200, "<html>share page shell</html>").newBuilder()
+                        .header("Set-Cookie", "ttwid=anonymous-session; Domain=.iesdouyin.com; Path=/")
+                        .build()
+                } else response(request, 200, page)
+                cookieJar.saveFromResponse(request.url, Cookie.parseAll(request.url, reply.headers))
+                reply
+            }
+        }).build()
+        val parser = DouyinParser(client, cookieJar)
+        val link = VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/video/$id/"), null)
+
+        val first = parser.parse(link)
+        val second = parser.parse(link)
+
+        assertTrue("expected automatic retries to make the first parse succeed but got $first", first is ParseResult.Success)
+        assertTrue("expected the cached result but got $second", second is ParseResult.Success)
+        assertTrue(cookieHeaders[3].orEmpty().contains("ttwid=anonymous-session"))
+        assertEquals("the first parse should retry the initially empty page three times", 4, attempts)
+    }
+
+    private fun response(request: okhttp3.Request, code: Int, body: String) = Response.Builder()
+        .request(request)
+        .protocol(Protocol.HTTP_1_1)
+        .code(code)
+        .message(if (code == 302) "Found" else "OK")
+        .body(body.toResponseBody("text/html; charset=utf-8".toMediaType()))
+        .build()
+}
