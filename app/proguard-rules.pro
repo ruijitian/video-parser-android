@@ -8,6 +8,7 @@
 -keep,allowoptimization class com.example.videoparser.core.BiliView { <fields>; <init>(...); }
 -keep,allowoptimization class com.example.videoparser.core.BiliPlay { <fields>; <init>(...); }
 -keep,allowoptimization class com.example.videoparser.core.XMedia { <fields>; <init>(...); }
+-keep,allowoptimization class com.example.videoparser.core.PixivMedia { <fields>; <init>(...); }
 -keep,allowoptimization class com.example.videoparser.link.ParsedLink { <fields>; <init>(...); }
 -keep,allowoptimization class com.example.videoparser.model.MediaVariant { <fields>; <init>(...); }
 -keep,allowoptimization class com.example.videoparser.model.MediaImage { <fields>; <init>(...); }

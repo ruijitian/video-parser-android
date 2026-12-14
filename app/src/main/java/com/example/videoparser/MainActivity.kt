@@ -14,6 +14,8 @@ import android.webkit.WebViewClient
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,6 +80,8 @@ import com.example.videoparser.model.VideoPlatform
 import com.example.videoparser.parser.bilibili.BilibiliParser
 import com.example.videoparser.parser.douyin.DouyinParser
 import com.example.videoparser.parser.x.XParser
+import com.example.videoparser.parser.pixiv.PixivParser
+import com.example.videoparser.parser.pixiv.sanitizePixivCookie
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -199,10 +203,11 @@ private fun VideoParserScreen(initial: String) {
     }
     val douyinParser = remember(client) { DouyinParser(client) }
     val xParser = remember(client) { XParser(client) }
+    val pixivParser = remember(client) { PixivParser(client) }
     val scope = rememberCoroutineScope()
 
     var link by remember { mutableStateOf(initial) }
-    var status by remember { mutableStateOf("粘贴抖音、哔哩哔哩或 X 公开视频 / 图文链接") }
+    var status by remember { mutableStateOf("粘贴抖音、哔哩哔哩、X 或 Pixiv 链接") }
     var video by remember { mutableStateOf<VideoInfo?>(null) }
     var busy by remember { mutableStateOf(false) }
     var downloadPercent by remember { mutableStateOf<Int?>(null) }
@@ -212,6 +217,38 @@ private fun VideoParserScreen(initial: String) {
     var biliLoggedIn by remember { mutableStateOf(false) }
     var accountStatus by remember { mutableStateOf("正在检查登录状态…") }
     var loginMessage by remember { mutableStateOf("正在打开哔哩哔哩官方账号密码登录方式。") }
+    var pixivLoginOpen by remember { mutableStateOf(false) }
+    var pixivLoginRequired by remember { mutableStateOf(false) }
+    var pixivSessionCookie by remember { mutableStateOf<String?>(null) }
+    var pixivNovelDocument by remember { mutableStateOf<String?>(null) }
+    var pixivNovelTitle by remember { mutableStateOf<String?>(null) }
+    val pixivDocumentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val text = pixivNovelDocument
+        val title = pixivNovelTitle
+        pixivNovelDocument = null
+        pixivNovelTitle = null
+        if (uri == null || text == null || title == null) {
+            status = "已取消保存小说文档"
+        } else {
+            scope.launch {
+                downloading = true
+                status = "正在写入 UTF-8 TXT 文档…"
+                val result = downloadRepository.saveTextDocument(uri, text)
+                downloading = false
+                result.fold(
+                    onSuccess = { savedUri ->
+                        historyStore.add(title, savedUri)
+                        history.clear()
+                        history.addAll(historyStore.list())
+                        status = "小说 TXT 已保存"
+                    },
+                    onFailure = { error -> status = "小说保存失败：${error.message ?: "未知错误"}" }
+                )
+            }
+        }
+    }
 
     LaunchedEffect(bilibiliSession, client) {
         val savedCookie = withContext(Dispatchers.IO) { bilibiliSession.cookieHeader() }
@@ -309,7 +346,7 @@ private fun VideoParserScreen(initial: String) {
                             value = link,
                             onValueChange = { link = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = "粘贴或输入视频链接",
+                            label = "粘贴或输入作品链接",
                             useLabelAsPlaceholder = true
                         )
                         Text(
@@ -323,10 +360,12 @@ private fun VideoParserScreen(initial: String) {
                                     video = null
                                     status = "正在读取公开视频信息…"
                                     var parsingBilibili = false
+                                    var parsingPixiv = false
                                     val result = runCatching {
                                         VideoLink.parse(link).fold(
                                             onSuccess = { parsed ->
                                                 parsingBilibili = parsed.platform == VideoPlatform.BILIBILI
+                                                parsingPixiv = parsed.platform == VideoPlatform.PIXIV
                                                 when (parsed.platform) {
                                                     VideoPlatform.BILIBILI -> {
                                                         val cookie = withContext(Dispatchers.IO) { bilibiliSession.cookieHeader() }
@@ -334,6 +373,7 @@ private fun VideoParserScreen(initial: String) {
                                                     }
                                                     VideoPlatform.DOUYIN -> douyinParser.parse(parsed)
                                                     VideoPlatform.X -> xParser.parse(parsed)
+                                                    VideoPlatform.PIXIV -> pixivParser.parse(parsed, pixivSessionCookie)
                                                 }
                                             },
                                             onFailure = { ParseResult.Failure(ParseFailure.INVALID_LINK) }
@@ -347,9 +387,12 @@ private fun VideoParserScreen(initial: String) {
                                                 "解析完成 · " + result.video.images.size + " 张图片 · " + result.video.variants.size + " 个视频选项"
                                             } else if (result.video.images.isNotEmpty()) {
                                                 "图文解析完成 · ${result.video.images.size} 张图片"
+                                            } else if (result.video.novelText != null) {
+                                                "小说解析完成 · ${result.video.novelText.length} 字"
                                             } else {
                                                 "解析完成 · 可用 ${result.video.variants.size} 档清晰度"
                                             }
+                                            pixivLoginRequired = false
                                         }
                                         is ParseResult.Failure -> {
                                             status = failureText(result.reason)
@@ -358,6 +401,8 @@ private fun VideoParserScreen(initial: String) {
                                                 biliLoggedIn = false
                                                 accountStatus = "登录已失效，请重新登录"
                                             }
+                                            pixivLoginRequired =
+                                                parsingPixiv && result.reason == ParseFailure.LOGIN_REQUIRED
                                         }
                                     }
                                 }
@@ -376,7 +421,7 @@ private fun VideoParserScreen(initial: String) {
                                 link = ""
                                 video = null
                                 if (!downloading) downloadPercent = null
-                                status = "粘贴抖音、哔哩哔哩或 X 公开视频 / 图文链接"
+                                status = "粘贴抖音、哔哩哔哩、X 或 Pixiv 作品链接"
                             }, modifier = Modifier.weight(1f)) { Text("清空", fontSize = 13.sp) }
                         }
                     }
@@ -397,6 +442,22 @@ private fun VideoParserScreen(initial: String) {
                             Text("任务状态", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.mainText)
                         }
                         Text(status, Modifier.fillMaxWidth(), fontSize = 13.sp, color = palette.bodyText, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        if (pixivLoginRequired) {
+                            Text(
+                                "Pixiv 要求登录或年龄确认。只会在 Pixiv 官方页面登录，密码不会交给解析器。",
+                                Modifier.fillMaxWidth(), fontSize = 12.sp, color = palette.mutedText, lineHeight = 18.sp
+                            )
+                            Button(
+                                onClick = { pixivLoginOpen = true },
+                                enabled = !busy && !downloading,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("打开 Pixiv 官方登录", fontSize = 13.sp) }
+                        } else if (pixivSessionCookie != null) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Pixiv 登录仅保存在本次运行内存", Modifier.weight(1f), fontSize = 11.sp, color = palette.mutedText)
+                                TextButton(text = "退出", onClick = { pixivSessionCookie = null })
+                            }
+                        }
                         when {
                             busy -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = palette.accent))
                             downloadPercent != null -> {
@@ -427,6 +488,7 @@ private fun VideoParserScreen(initial: String) {
                                     VideoPlatform.BILIBILI -> "哔哩哔哩"
                                     VideoPlatform.DOUYIN -> "抖音 · 无水印"
                                     VideoPlatform.X -> "X"
+                                    VideoPlatform.PIXIV -> "Pixiv"
                                 })
                             }
                             if (info.variants.isNotEmpty()) {
@@ -441,7 +503,10 @@ private fun VideoParserScreen(initial: String) {
                                 Text("图文内容 · ${info.images.size} 张图片", fontSize = 13.sp, color = palette.mutedText)
                                 info.images.forEachIndexed { index, image ->
                                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                        VideoCoverPreview(image.url, info.platform, client, "${info.title} 第 ${index + 1} 张图片")
+                                        VideoCoverPreview(image.previewUrl ?: image.url, info.platform, client, "${info.title} 第 ${index + 1} 张图片")
+                                        if (image.width > 0 && image.height > 0) {
+                                            Text("${image.width}×${image.height}", fontSize = 11.sp, color = palette.mutedText)
+                                        }
                                         Button(
                                             onClick = {
                                                 scope.launch {
@@ -493,6 +558,31 @@ private fun VideoParserScreen(initial: String) {
                                     modifier = Modifier.fillMaxWidth()
                                 ) { Text(if (downloading) "正在保存图片…" else "保存全部 ${info.images.size} 张图片", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
                             }
+                            info.novelText?.let { novelText ->
+                                Text("小说正文", fontSize = 13.sp, color = palette.mutedText)
+                                SelectionContainer {
+                                    Text(
+                                        novelText,
+                                        Modifier.fillMaxWidth(),
+                                        fontSize = 14.sp,
+                                        lineHeight = 22.sp,
+                                        color = palette.bodyText
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        pixivNovelDocument = novelText
+                                        pixivNovelTitle = "${info.title}.txt"
+                                        val safeName = info.title.replace(
+                                            Regex("[/\\\\:*?\"<>|]"),
+                                            "_"
+                                        ).take(80).ifBlank { "Pixiv小说" } + ".txt"
+                                        pixivDocumentLauncher.launch(safeName)
+                                    },
+                                    enabled = !downloading,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(if (downloading) "正在保存…" else "保存小说为 TXT", fontSize = 14.sp) }
+                            }
                             Text(
                                 info.title,
                                 Modifier.fillMaxWidth(),
@@ -504,7 +594,15 @@ private fun VideoParserScreen(initial: String) {
                                 overflow = TextOverflow.Ellipsis
                             )
                             InfoField("作者", info.author.ifBlank { "未知" })
-                            InfoField(if (info.images.isEmpty()) "视频编号" else "作品编号", info.id, selectable = true)
+                            InfoField(
+                                when {
+                                    info.novelText != null -> "小说编号"
+                                    info.images.isEmpty() -> "视频编号"
+                                    else -> "作品编号"
+                                },
+                                info.id,
+                                selectable = true
+                            )
                             DividerLine()
                             if (selectedVariant != null) {
                                 ResolutionSelector(
@@ -549,7 +647,7 @@ private fun VideoParserScreen(initial: String) {
                                 ) {
                                     Text(if (downloading) "正在保存…" else "保存所选清晰度", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 }
-                            } else if (info.images.isEmpty()) {
+                            } else if (info.images.isEmpty() && info.novelText.isNullOrBlank()) {
                                 Text("没有可下载的清晰度", fontSize = 13.sp, color = palette.mutedText)
                             }
                         }
@@ -567,7 +665,7 @@ private fun VideoParserScreen(initial: String) {
                             SmallBadge("本机保存")
                         }
                         if (history.isEmpty()) {
-                            Text("完成下载后，视频会显示在这里。移除记录不会删除已保存文件。", fontSize = 12.sp, color = palette.mutedText, lineHeight = 18.sp)
+                            Text("完成保存后，作品会显示在这里。移除记录不会删除已保存文件。", fontSize = 12.sp, color = palette.mutedText, lineHeight = 18.sp)
                         } else {
                             history.forEach { record ->
                                 HistoryItem(record) {
@@ -583,7 +681,7 @@ private fun VideoParserScreen(initial: String) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("支持范围", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.mainText)
                         Text(
-                            "支持抖音、哔哩哔哩和 X 公开视频，以及抖音、X 公开图文；B站按账号权限获取清晰度。付费、DRM、直播、私密及合集内容暂不支持。",
+                            "支持抖音、哔哩哔哩、X 公开视频，X / Pixiv 图文及 Pixiv 小说；登录或年龄受限内容遵循平台权限。付费解锁、DRM、直播和私密内容不支持。",
                             Modifier.fillMaxWidth(),
                             fontSize = 12.sp,
                             color = palette.mutedText,
@@ -623,11 +721,139 @@ private fun VideoParserScreen(initial: String) {
                 onClose = { loginOpen = false }
             )
         }
+        if (pixivLoginOpen) {
+            PixivLoginDialog(
+                onSessionAvailable = { cookie ->
+                    pixivSessionCookie = cookie
+                    pixivLoginRequired = false
+                    pixivLoginOpen = false
+                    status = "已接入本次 Pixiv 登录状态，请重新解析作品"
+                },
+                onClose = { pixivLoginOpen = false }
+            )
+        }
         }
         )
         }
     }
 }
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun PixivLoginDialog(
+    onSessionAvailable: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    val palette = LocalAppPalette.current
+    val cookieManager = remember { CookieManager.getInstance() }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var message by remember { mutableStateOf("请在 Pixiv 官方页面完成账号登录和年龄确认。") }
+    var sessionSent by remember { mutableStateOf(false) }
+
+    fun captureSession() {
+        val cookie = sanitizePixivCookie(cookieManager.getCookie(PIXIV_HOME))
+        if (cookie == null) {
+            message = "尚未检测到有效 Pixiv 登录状态，请完成登录后再试。"
+        } else if (!sessionSent) {
+            sessionSent = true
+            onSessionAvailable(cookie)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webView?.let { page ->
+                page.stopLoading()
+                page.destroy()
+            }
+            cookieManager.removeAllCookies { cookieManager.flush() }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().fillMaxHeight(0.92f).padding(12.dp)
+                .clip(RoundedCornerShape(16.dp)).background(palette.cardSurface)
+                .border(1.dp, palette.border, RoundedCornerShape(16.dp)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Pixiv 官方登录", Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.mainText)
+                TextButton(text = "关闭", onClick = onClose)
+            }
+            Text(
+                message,
+                Modifier.fillMaxWidth(),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.mutedText,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(10.dp)),
+                factory = { viewContext ->
+                    WebView(viewContext).apply {
+                        webView = this
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.textZoom = 100
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        cookieManager.setAcceptCookie(true)
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                if (!request.isForMainFrame) return false
+                                return request.url.scheme != "https" || !isPixivHost(request.url.host)
+                            }
+
+                            override fun onPageFinished(view: WebView, url: String) {
+                                super.onPageFinished(view, url)
+                                if (!isPixivHost(Uri.parse(url).host) || sessionSent) return
+                                if (sanitizePixivCookie(cookieManager.getCookie(PIXIV_HOME)) != null) {
+                                    message = "已检测到 Pixiv 登录状态，正在接入本次解析会话。"
+                                    captureSession()
+                                }
+                            }
+                        }
+                        cookieManager.removeAllCookies {
+                            loadUrl(PIXIV_LOGIN_URL)
+                        }
+                    }
+                },
+                update = {}
+            )
+            Text(
+                "密码仅由 Pixiv 官方页面处理；登录 Cookie 仅用于本次解析，不写入应用存储。关闭窗口后清除 WebView Cookie。",
+                Modifier.fillMaxWidth(),
+                fontSize = 11.sp,
+                color = palette.mutedText,
+                lineHeight = 16.sp
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = ::captureSession, modifier = Modifier.weight(1f)) {
+                    Text("我已登录，继续", fontSize = 13.sp)
+                }
+                Button(onClick = onClose, modifier = Modifier.weight(1f)) {
+                    Text("返回", fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+private fun isPixivHost(host: String?): Boolean = host?.lowercase()?.let {
+    it == "pixiv.net" || it.endsWith(".pixiv.net")
+} == true
+
+private const val PIXIV_HOME = "https://www.pixiv.net/"
+private const val PIXIV_LOGIN_URL = "https://accounts.pixiv.net/login?return_to=https%3A%2F%2Fwww.pixiv.net%2F"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable

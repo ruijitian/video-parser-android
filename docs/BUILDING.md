@@ -1,6 +1,6 @@
 # 编译指南
 
-当前应用为 **0.12.0 / versionCode 28**，Rust 核心协议为 **0.12.0**。X 支持使用既有 Rust / OkHttp / Gson 依赖，无需安装额外解析服务或配置 X 账号；运行时的第三方公开元数据回退见 [隐私说明](PRIVACY.md)。
+当前应用为 **0.13.0 / versionCode 29**，Rust 核心协议为 **0.13.0**。X 与 Pixiv 适配使用项目现有 Rust / OkHttp / Gson 依赖，无需安装额外解析服务或配置解析账号；Pixiv 登录由应用内官方 WebView 处理。运行时的 X 第三方公开元数据回退见 [隐私说明](PRIVACY.md)。
 
 ## 1. 已验证环境
 

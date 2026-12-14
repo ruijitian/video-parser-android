@@ -110,6 +110,7 @@ private fun loadCoverBitmap(
         VideoPlatform.BILIBILI -> "https://www.bilibili.com/"
         VideoPlatform.DOUYIN -> "https://www.douyin.com/"
         VideoPlatform.X -> "https://x.com/"
+        VideoPlatform.PIXIV -> "https://www.pixiv.net/"
     }
     val request = Request.Builder()
         .url(url)

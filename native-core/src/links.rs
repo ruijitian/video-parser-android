@@ -32,6 +32,9 @@ static X_STATUS: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+static PIXIV_ARTWORK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/artworks/([0-9]{1,20})/?$").unwrap());
+static PIXIV_NOVEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/novel/show\.php$").unwrap());
 
 pub fn host_matches(host: &str, roots: &[&str]) -> bool {
     roots.iter().any(|root| {
@@ -78,8 +81,11 @@ pub fn checked_url(raw: &str, policy: &str) -> Option<String> {
     }
     let host = url.host_str()?;
     let allowed = match policy {
-        "image" => host_matches(host, &IMAGE_HOSTS) || host == "pbs.twimg.com",
+        "image" => {
+            host_matches(host, &IMAGE_HOSTS) || matches!(host, "pbs.twimg.com" | "i.pximg.net")
+        }
         "xImage" => host == "pbs.twimg.com",
+        "pixivImage" => host == "i.pximg.net",
         "xStream" => host == "video.twimg.com",
         "douyin" => host_matches(host, &DOUYIN_STREAM_HOSTS),
         "biliStream" => host_matches(host, &["bilivideo.com", "bilivideo.cn"]),
@@ -94,6 +100,7 @@ pub fn checked_url(raw: &str, policy: &str) -> Option<String> {
             host,
             "x.com" | "www.x.com" | "twitter.com" | "www.twitter.com"
         ),
+        "refererPixiv" => matches!(host, "pixiv.net" | "www.pixiv.net"),
         _ => false,
     };
     allowed.then_some(raw)
@@ -101,11 +108,19 @@ pub fn checked_url(raw: &str, policy: &str) -> Option<String> {
 
 pub fn parse_link(input: &str) -> Value {
     let trimmed = input.trim();
-    let start = trimmed.to_ascii_lowercase().find("https://").unwrap_or(0);
+    let lower = trimmed.to_ascii_lowercase();
+    let start = lower
+        .find("https://")
+        .or_else(|| lower.find(r"https\://"))
+        .unwrap_or(0);
     let candidate = trimmed[start..].split_whitespace().next().unwrap_or("");
-    let no_suffix = SHARE_SUFFIX.replace(candidate, "");
+    let unescaped = candidate
+        .replace(r"\:", ":")
+        .replace(r"\.", ".")
+        .replace(r"\/", "/");
+    let no_suffix = SHARE_SUFFIX.replace(&unescaped, "");
     let raw = no_suffix.trim_end_matches([
-        '，', ',', '。', '.', '！', '!', '？', '?', ')', '）', '】', ']',
+        '\\', '，', ',', '。', '.', '！', '!', '？', '?', ')', '）', '】', ']',
     ]);
     let Some(url) = strict_url(raw) else {
         return json!({"error":"请提供安全的 HTTPS 视频链接"});
@@ -127,6 +142,28 @@ pub fn parse_link(input: &str) -> Value {
             }
             None => json!({"error":"请提供单条 X 帖子链接"}),
         },
+        "pixiv.net" | "www.pixiv.net" => {
+            if let Some(capture) = PIXIV_ARTWORK.captures(url.path()) {
+                let id = &capture[1];
+                json!({"platform":"PIXIV","kind":"ILLUST","uri":format!("https://www.pixiv.net/artworks/{id}"),"id":id})
+            } else if PIXIV_NOVEL.is_match(url.path()) {
+                let id = url.query_pairs().find_map(|(key, value)| {
+                    (key == "id"
+                        && !value.is_empty()
+                        && value.len() <= 20
+                        && value.bytes().all(|byte| byte.is_ascii_digit()))
+                    .then(|| value.into_owned())
+                });
+                match id {
+                    Some(id) => {
+                        json!({"platform":"PIXIV","kind":"NOVEL","uri":format!("https://www.pixiv.net/novel/show.php?id={id}"),"id":id})
+                    }
+                    None => json!({"error":"请提供单篇 Pixiv 小说链接"}),
+                }
+            } else {
+                json!({"error":"请提供 Pixiv 插画或小说链接"})
+            }
+        }
         "v.douyin.com" | "www.douyin.com" | "douyin.com" | "www.iesdouyin.com"
         | "iesdouyin.com"
             if url.path().len() > 1 =>

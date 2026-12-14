@@ -1,6 +1,6 @@
 package com.example.videoparser.model
 
-enum class VideoPlatform { DOUYIN, BILIBILI, X }
+enum class VideoPlatform { DOUYIN, BILIBILI, X, PIXIV }
 
 data class MediaVariant(
     val id: String,
@@ -11,7 +11,14 @@ data class MediaVariant(
     val fallbackVideoUrls: List<String> = emptyList(),
     val fallbackAudioUrls: List<String> = emptyList()
 )
-data class MediaImage(val id: String, val url: String, val fallbackUrls: List<String> = emptyList())
+data class MediaImage(
+    val id: String,
+    val url: String,
+    val fallbackUrls: List<String> = emptyList(),
+    val previewUrl: String? = null,
+    val width: Int = 0,
+    val height: Int = 0
+)
 data class VideoInfo(
     val platform: VideoPlatform,
     val id: String,
@@ -19,7 +26,8 @@ data class VideoInfo(
     val author: String,
     val coverUrl: String?,
     val variants: List<MediaVariant>,
-    val images: List<MediaImage> = emptyList()
+    val images: List<MediaImage> = emptyList(),
+    val novelText: String? = null
 )
 enum class ParseFailure { INVALID_LINK, NETWORK, LOGIN_REQUIRED, NO_MEDIA, MALFORMED, PLATFORM_BLOCKED }
 sealed interface ParseResult { data class Success(val video: VideoInfo): ParseResult; data class Failure(val reason: ParseFailure): ParseResult }

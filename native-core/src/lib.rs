@@ -3,6 +3,7 @@ mod douyin;
 mod links;
 mod model;
 mod mp4;
+mod pixiv;
 mod x;
 
 use jni::{
@@ -33,6 +34,7 @@ pub fn transform(operation: &str, input: &str, context: &str) -> Option<String> 
         "biliView" => bilibili::view(input),
         "biliPlay" => bilibili::play(input, &parsed_context()),
         "xMedia" => x::parse(input, &parsed_context()),
+        "pixivMedia" => pixiv::parse(input, &parsed_context()),
         _ => None,
     }
 }

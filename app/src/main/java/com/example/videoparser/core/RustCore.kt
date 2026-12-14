@@ -9,7 +9,7 @@ internal object RustCore {
     private val gson = Gson()
     init {
         System.loadLibrary("videoparser_core")
-        check(transform("version", "", "") == "0.12.0") { "解析核心版本不匹配" }
+        check(transform("version", "", "") == "0.13.0") { "解析核心版本不匹配" }
     }
     external fun transform(operation: String, input: String, context: String): String?
     external fun inspectMp4(bytes: ByteArray, start: Long): LongArray
@@ -30,4 +30,13 @@ internal data class BiliPlay(val quality: Int = 32, val accepted: List<Int> = em
 internal data class XMedia(
     val id: String = "", val title: String = "", val author: String = "", val coverUrl: String? = null,
     val variants: List<MediaVariant> = emptyList(), val images: List<MediaImage> = emptyList(), val error: String? = null
+)
+internal data class PixivMedia(
+    val id: String = "",
+    val title: String = "",
+    val author: String = "",
+    val coverUrl: String? = null,
+    val images: List<MediaImage> = emptyList(),
+    val novelText: String? = null,
+    val error: String? = null
 )

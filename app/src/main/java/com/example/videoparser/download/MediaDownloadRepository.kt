@@ -30,6 +30,21 @@ import java.net.URI
 class MediaDownloadRepository(private val context: Context, private val client: OkHttpClient) {
     private val safeClient by lazy { client.newBuilder().followRedirects(false).followSslRedirects(false).build() }
 
+    suspend fun saveTextDocument(uri: Uri, text: String): Result<Uri> = withContext(Dispatchers.IO) {
+        try {
+            val bytes = encodeTextDocument(text)
+            context.contentResolver.openOutputStream(uri)?.use { output ->
+                output.write(bytes)
+                output.flush()
+            } ?: error("无法写入 TXT 文档")
+            Result.success(uri)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
     suspend fun downloadImage(image: MediaImage, displayName: String, onProgress: (Long, Long) -> Unit = { _, _ -> }): Result<Uri> = withContext(Dispatchers.IO) {
         val temp = File.createTempFile("image-", ".img", context.cacheDir)
         val job = currentCoroutineContext()[Job]
@@ -190,6 +205,7 @@ class MediaDownloadRepository(private val context: Context, private val client: 
                 VideoPlatform.BILIBILI -> "https://www.bilibili.com/"
                 VideoPlatform.DOUYIN -> "https://www.douyin.com/"
                 VideoPlatform.X -> "https://x.com/"
+                VideoPlatform.PIXIV -> "https://www.pixiv.net/"
             }
         return Request.Builder().url(uri.toString())
             .header("Referer", referer)
@@ -198,7 +214,11 @@ class MediaDownloadRepository(private val context: Context, private val client: 
     }
 
     private fun imageRequest(uri: URI): Request = Request.Builder().url(uri.toString())
-        .header("Referer", if (uri.host == "pbs.twimg.com") "https://x.com/" else "https://www.douyin.com/")
+        .header("Referer", when (uri.host) {
+            "pbs.twimg.com" -> "https://x.com/"
+            "i.pximg.net" -> "https://www.pixiv.net/"
+            else -> "https://www.douyin.com/"
+        })
         .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
         .build()
 
@@ -288,8 +308,17 @@ internal fun validatedDownloadReferer(raw: String?, platform: VideoPlatform): St
         VideoPlatform.BILIBILI -> "refererBilibili"
         VideoPlatform.DOUYIN -> "refererDouyin"
         VideoPlatform.X -> "refererX"
+        VideoPlatform.PIXIV -> "refererPixiv"
     })
 }
+
+internal fun encodeTextDocument(text: String): ByteArray =
+    text.toByteArray(Charsets.UTF_8).also {
+        require(it.size <= MAX_TEXT_DOCUMENT_BYTES) { "文本文档超过 5 MiB 限制" }
+    }
+
+private const val MAX_TEXT_DOCUMENT_BYTES = 5 * 1024 * 1024
+
 internal fun downloadCandidateUrls(variant: MediaVariant): List<String> =
     (listOf(variant.videoUrl) + variant.fallbackVideoUrls).distinct()
 
