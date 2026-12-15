@@ -29,7 +29,6 @@ import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import top.yukonga.miuix.kmp.basic.Text
 import java.net.URI
-import java.util.concurrent.TimeUnit
 
 @Composable
 internal fun VideoCoverPreview(
@@ -73,9 +72,9 @@ internal fun VideoCoverPreview(
         } else {
             Text(
                 when {
-                    coverUrl.isNullOrBlank() -> "暂无封面"
-                    loading -> "正在加载封面…"
-                    else -> "封面暂不可用"
+                    coverUrl.isNullOrBlank() -> "暂无预览图"
+                    loading -> "正在加载预览图…"
+                    else -> "预览图暂不可用"
                 },
                 color = palette.mutedText
             )
@@ -117,10 +116,7 @@ private fun loadCoverBitmap(
         .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
         .header("Referer", referer)
         .build()
-    client.newBuilder()
-        .callTimeout(12, TimeUnit.SECONDS)
-        .build()
-        .newCall(request)
+    client.newCall(request)
         .execute()
         .use { response ->
             if (!response.isSuccessful) return null

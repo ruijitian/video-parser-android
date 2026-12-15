@@ -9,7 +9,7 @@ internal object RustCore {
     private val gson = Gson()
     init {
         System.loadLibrary("videoparser_core")
-        check(transform("version", "", "") == "0.13.0") { "解析核心版本不匹配" }
+        check(transform("version", "", "") == "0.13.13") { "解析核心版本不匹配" }
     }
     external fun transform(operation: String, input: String, context: String): String?
     external fun inspectMp4(bytes: ByteArray, start: Long): LongArray

@@ -233,6 +233,9 @@ pub fn parse(input: &str, context: &Value) -> Option<String> {
             id: format!("x-image-{}", images.len() + 1),
             url,
             fallback_urls,
+            motion_variants: Vec::new(),
+            motion_media_id: None,
+            motion_source_edge: 0,
         });
     }
     if variants.is_empty() && images.is_empty() {

@@ -1,6 +1,6 @@
 use crate::{
     links::checked_url,
-    model::{encode, text},
+    model::{encode, text, Variant},
 };
 use regex::Regex;
 use serde_json::{json, Value};
@@ -23,6 +23,7 @@ struct PixivImage {
     preview_url: Option<String>,
     width: u32,
     height: u32,
+    motion_variants: Vec<Variant>,
 }
 
 fn failure(reason: &str) -> Option<String> {
@@ -193,6 +194,7 @@ pub fn parse(input: &str, context: &Value) -> Option<String> {
             preview_url,
             width,
             height,
+            motion_variants: Vec::new(),
         });
     }
     if images.is_empty() {

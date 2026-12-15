@@ -9,6 +9,7 @@ import com.example.videoparser.model.VideoInfo
 import com.example.videoparser.model.VideoPlatform
 import com.example.videoparser.parser.VideoParser
 import com.example.videoparser.parser.readParserText
+import com.example.videoparser.parser.isRetryableHttpStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -57,9 +58,7 @@ class XParser(client: OkHttpClient) : VideoParser {
         repeat(2) { attempt ->
             try {
                 publicClient.newCall(request).execute().use { response ->
-                    val retryable = response.code == 408 || response.code == 425 ||
-                        response.code == 429 || response.code in 500..599
-                    if (!retryable) {
+                    if (!isRetryableHttpStatus(response.code)) {
                         if (!response.isSuccessful) {
                             failure = when (response.code) {
                                 401 -> ParseFailure.LOGIN_REQUIRED

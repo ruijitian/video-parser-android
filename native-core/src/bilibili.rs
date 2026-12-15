@@ -65,7 +65,7 @@ fn label(quality: i64) -> String {
         125 => "HDR",
         126 => "杜比视界",
         127 => "8K",
-        _ => return format!("B站画质 {quality}"),
+        _ => return format!("可用清晰度 {quality}"),
     }
     .into()
 }

@@ -19,6 +19,9 @@ pub struct Image {
     pub id: String,
     pub url: String,
     pub fallback_urls: Vec<String>,
+    pub motion_variants: Vec<Variant>,
+    pub motion_media_id: Option<String>,
+    pub motion_source_edge: i64,
 }
 
 pub fn text(value: &Value) -> Option<String> {

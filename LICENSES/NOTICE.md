@@ -34,3 +34,7 @@ The launcher and in-app icon derive from user-provided character artwork. This r
 ## Platform content and accounts
 
 The project grants no rights to third-party videos, images, logos or account data. Users must have permission to save content and follow platform terms. Official Bilibili WebView authentication handles passwords; the application stores only the documented encrypted session data. Paywall, DRM, bulk collection, live capture and access-control bypass are unsupported.
+
+## Motion photo format references
+
+The Xiaomi EXIF marker (ExifIFD 0x8897, BYTE, value 1) was cross-checked against Serendo/LivePhoto2XiaomiPhoto (`mi.config`, `converter-cli.ps1`, commit c57098c35abbb4aae18abcff9d83af14c076bf58) and flashlab/motion-live-photo (`src/lib/extractmotion.ts`). These are format references only; their source and tooling are not copied into or bundled with the APK. The minimal TIFF/EXIF writer is independently implemented in Rust. Standard XMP container reference: https://developer.android.com/media/platform/motion-photo-format . Gallery compatibility still requires device verification.

@@ -17,7 +17,10 @@ data class MediaImage(
     val fallbackUrls: List<String> = emptyList(),
     val previewUrl: String? = null,
     val width: Int = 0,
-    val height: Int = 0
+    val height: Int = 0,
+    val motionVariants: List<MediaVariant> = emptyList(),
+    val motionMediaId: String? = null,
+    val motionSourceEdge: Int = 0
 )
 data class VideoInfo(
     val platform: VideoPlatform,

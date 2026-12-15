@@ -2,6 +2,7 @@ mod bilibili;
 mod douyin;
 mod links;
 mod model;
+mod motion_photo;
 mod mp4;
 mod pixiv;
 mod x;
@@ -35,6 +36,8 @@ pub fn transform(operation: &str, input: &str, context: &str) -> Option<String> 
         "biliPlay" => bilibili::play(input, &parsed_context()),
         "xMedia" => x::parse(input, &parsed_context()),
         "pixivMedia" => pixiv::parse(input, &parsed_context()),
+        "motionPhotoXmp" => motion_photo::xmp(input),
+        "motionPhotoExif" => model::encode(motion_photo::exif()),
         _ => None,
     }
 }

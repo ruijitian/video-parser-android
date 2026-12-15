@@ -164,6 +164,10 @@ fn image_urls(value: &Value) -> Vec<String> {
 }
 
 pub fn images(item: &Value) -> Vec<Image> {
+    extract_images(item, None)
+}
+
+fn extract_images(item: &Value, motion_context: Option<(&str, &str)>) -> Vec<Image> {
     let Some(array) = image_array(item) else {
         return Vec::new();
     };
@@ -192,10 +196,38 @@ pub fn images(item: &Value) -> Vec<Image> {
             if !image_seen.insert(primary.clone()) {
                 return None;
             }
+            let motion_video = image.get("video").filter(|video| {
+                video.is_object()
+                    && (video["play_addr"].is_object() || video["bit_rate"].is_array())
+            });
             Some(Image {
                 id: text(&image["id"]).unwrap_or_else(|| format!("image-{}", index + 1)),
                 url: primary,
                 fallback_urls: urls.into_iter().skip(1).collect(),
+                motion_variants: motion_context
+                    .and_then(|(id, referer)| {
+                        motion_video.map(|video| {
+                            let motion_id = format!("{id}-image-{}", index + 1);
+                            let available = variants(video, &motion_id, referer);
+                            if available.is_empty() {
+                                fallback_variant(video, &motion_id, referer)
+                                    .into_iter()
+                                    .collect()
+                            } else {
+                                available
+                            }
+                        })
+                    })
+                    .unwrap_or_default(),
+                motion_media_id: motion_video.and_then(|video| text(&video["play_addr"]["uri"])),
+                motion_source_edge: motion_video
+                    .and_then(
+                        |video| match (number(&video["width"]), number(&video["height"])) {
+                            (Some(width), Some(height)) => Some(width.min(height)),
+                            _ => None,
+                        },
+                    )
+                    .unwrap_or(0),
             })
         })
         .collect()
@@ -371,7 +403,7 @@ fn variants(video: &Value, id: &str, referer: &str) -> Vec<Variant> {
                     .and_then(|url| url_ratio(url))
                     .or(gear)
                     .map(|ratio| ratio_label(&ratio))
-                    .unwrap_or_else(|| format!("可用画质 {}", index + 1)),
+                    .unwrap_or_else(|| format!("可用清晰度 {}", index + 1)),
             };
             let quality_id = text(&quality["gear_name"])
                 .or_else(|| number(&quality["bit_rate"]).map(|rate| rate.to_string()))
@@ -442,11 +474,22 @@ pub fn extract(input: &str, context: &Value) -> Option<DouyinMedia> {
     }
     let note = context["note"].as_bool().unwrap_or(false);
     let referer = context["referer"].as_str().unwrap_or("");
-    let video = if item["video"].is_object() {
-        &item["video"]
-    } else {
-        &item
-    };
+    let image_items = image_array(&item);
+    let motion_video = image_items.and_then(|images| {
+        images.iter().find_map(|image| {
+            image.get("video").filter(|video| {
+                video.is_object()
+                    && (video["play_addr"].is_object() || video["bit_rate"].is_array())
+            })
+        })
+    });
+    let video = motion_video
+        .or_else(|| {
+            let video = &item["video"];
+            let has_visual_duration = number(&video["duration"]).unwrap_or(0) > 0;
+            (video.is_object() && (image_items.is_none() || has_visual_duration)).then_some(video)
+        })
+        .unwrap_or(&item);
     let desc = text(&item["desc"]).unwrap_or_default();
     let title = if desc.trim().is_empty() {
         format!("抖音{} {id}", if note { "图文" } else { "视频" })
@@ -454,37 +497,15 @@ pub fn extract(input: &str, context: &Value) -> Option<DouyinMedia> {
         desc.trim().into()
     };
     let author = text(&item["author"]["nickname"]).unwrap_or_default();
-    let images = if note { images(&item) } else { Vec::new() };
-    let cover_url = if note {
-        images.first().map(|image| image.url.clone())
-    } else {
+    let images = extract_images(&item, Some((id, referer)));
+    let cover_url = images.first().map(|image| image.url.clone()).or_else(|| {
         video["cover"]["url_list"]
             .as_array()
             .and_then(|array| array.first())
             .and_then(text)
-    };
-    let variants = if note {
-        Vec::new()
-    } else {
-        variants(video, id, referer)
-    };
-    let mut seen = HashSet::new();
-    let urls: Vec<_> = strings(&video["play_addr"]["url_list"])
-        .iter()
-        .filter_map(|url| no_watermark(url, Some("1080p")))
-        .filter(|url| seen.insert(url.clone()))
-        .collect();
-    let fallback_variant = urls.first().map(|url| Variant {
-        id: format!("douyin-{id}-source"),
-        label: match (number(&video["width"]), number(&video["height"])) {
-            (Some(width), Some(height)) => format!("无水印 · {width} × {height}"),
-            _ => "无水印".into(),
-        },
-        video_url: url.clone(),
-        referer_url: Some(referer.into()),
-        fallback_video_urls: urls.iter().skip(1).cloned().collect(),
-        ..Variant::default()
     });
+    let variants = variants(video, id, referer);
+    let fallback_variant = fallback_variant(video, id, referer);
     let max_edge = variants.iter().map(rank).max().unwrap_or(0);
     let source_edge = match (number(&video["width"]), number(&video["height"])) {
         (Some(width), Some(height)) => width.min(height),
@@ -503,6 +524,26 @@ pub fn extract(input: &str, context: &Value) -> Option<DouyinMedia> {
     })
 }
 
+fn fallback_variant(video: &Value, id: &str, referer: &str) -> Option<Variant> {
+    let mut seen = HashSet::new();
+    let urls: Vec<_> = strings(&video["play_addr"]["url_list"])
+        .iter()
+        .filter_map(|url| no_watermark(url, Some("1080p")))
+        .filter(|url| seen.insert(url.clone()))
+        .collect();
+    urls.first().map(|url| Variant {
+        id: format!("douyin-{id}-source"),
+        label: match (number(&video["width"]), number(&video["height"])) {
+            (Some(width), Some(height)) => format!("无水印 · {width} × {height}"),
+            _ => "无水印".into(),
+        },
+        video_url: url.clone(),
+        referer_url: Some(referer.into()),
+        fallback_video_urls: urls.iter().skip(1).cloned().collect(),
+        ..Variant::default()
+    })
+}
+
 pub fn merged_json(input: &str) -> Option<String> {
     let variants = merge(serde_json::from_str(input).ok()?);
     let max_edge = variants.iter().map(rank).max().unwrap_or(0);
@@ -514,8 +555,11 @@ pub fn probe_ratios(media_id: &str, context: &str) -> Vec<String> {
         .split_once(':')
         .and_then(|(a, b)| Some((a.parse::<i64>().ok()?, b.parse::<i64>().ok()?)))
         .unwrap_or((0, 0));
-    if !MEDIA_ID.is_match(media_id) || source > 0 && source <= existing {
+    if !MEDIA_ID.is_match(media_id) {
         return Vec::new();
+    }
+    if source > 0 && source <= existing {
+        return vec!["default".into()];
     }
     std::iter::once("default".into())
         .chain(

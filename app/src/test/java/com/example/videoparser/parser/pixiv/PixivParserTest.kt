@@ -51,6 +51,7 @@ class PixivParserTest {
         assertEquals("https://i.pximg.net/img-original/a.png", info.images.single().url)
         assertEquals("https://i.pximg.net/c/540x540/a.jpg", info.images.single().previewUrl)
         assertEquals(1440, info.images.single().width)
+        assertTrue(info.images.single().motionVariants.isEmpty())
         assertEquals(2, requests.size)
         assertTrue(requests.all { it.url.host == "www.pixiv.net" })
         assertTrue(requests.none { it.url.queryParameter("utm_source") != null })
@@ -97,6 +98,38 @@ class PixivParserTest {
         )
         assertNull(sanitizePixivCookie("device_token=device"))
         assertNull(sanitizePixivCookie("PHPSESSID=bad\r\nAuthorization: secret"))
+    }
+
+    @Test fun pixivLoginSessionMergesAllowedCookiesFromOfficialAccountAndArtworkOrigins() {
+        assertEquals(
+            "PHPSESSID=account%3Asecret; device_token=home-device",
+            pixivCookieFromOfficialOrigins(
+                homeCookie = "device_token=home-device; tracking=discard",
+                accountCookie = "PHPSESSID=account%3Asecret; tracking=also-discard"
+            )
+        )
+        assertNull(pixivCookieFromOfficialOrigins("device_token=only", "tracking=discard"))
+    }
+
+    @Test fun pixivCookieIsNotSubmittedBeforeExplicitUserConfirmation() {
+        val rawCookie = "PHPSESSID=user%3Asecret; tracking=discard"
+
+        assertNull(pixivCookieForExplicitSubmission(rawCookie, action = PixivLoginAction.PAGE_LOADED))
+        assertEquals(
+            "PHPSESSID=user%3Asecret",
+            pixivCookieForExplicitSubmission(rawCookie, action = PixivLoginAction.USER_CONFIRMED)
+        )
+    }
+
+    @Test fun novelPreviewIsLimitedWhileFullDocumentRemainsAvailableForSaving() {
+        val fullText = "文".repeat(PIXIV_NOVEL_PREVIEW_LIMIT + 100)
+        val preview = pixivNovelPreview(fullText)
+
+        assertTrue(preview.startsWith("文".repeat(PIXIV_NOVEL_PREVIEW_LIMIT)))
+        assertTrue(preview.endsWith("…预览已截断，完整内容可保存为 TXT。"))
+        assertFalse(preview.contains("文".repeat(PIXIV_NOVEL_PREVIEW_LIMIT + 1)))
+        assertEquals("短篇正文", pixivNovelPreview(" 短篇正文 "))
+        assertEquals(PIXIV_NOVEL_PREVIEW_LIMIT + 100, fullText.length)
     }
 
     @Test fun neverSendsAnExistingCookieJarCookieWhenNoPixivSessionWasProvided() = runBlocking {

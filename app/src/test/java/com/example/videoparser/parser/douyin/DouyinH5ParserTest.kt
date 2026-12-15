@@ -30,6 +30,7 @@ class DouyinH5ParserTest {
                     .header("Location", "https://www.iesdouyin.com/share/note/$id/")
                     .build()
                 "www.iesdouyin.com" -> response(chain.request(), 200, page)
+                "api.amemv.com" -> response(chain.request(), 404, "")
                 else -> error("unexpected request: ${chain.request().url}")
             }
         }).build()
@@ -61,6 +62,105 @@ class DouyinH5ParserTest {
 
         assertTrue("expected API note success but got $result", result is ParseResult.Success)
         assertEquals("https://p3.douyinpic.com/original.jpg", (result as ParseResult.Success).video.images.single().url)
+    }
+
+    @Test fun parsesLivePhotoImagesAndMotionVideoWithoutSelectingTheAudioTrack() = runBlocking {
+        val id = "7715695469389312497"
+        val audio = "https://sf6-cdn-tos.douyinstatic.com/obj/tos-cn-ve-2774/background-audio"
+        val motion = "https://sf6-cdn-tos.douyinstatic.com/obj/tos-cn-ve-2774/live-photo.mp4"
+        val detail = """{"status_code":0,"aweme_detail":{"aweme_id":"$id","desc":"实况图片测试","author":{"nickname":"公开作者"},"aweme_type":68,"media_type":42,"video":{"width":1080,"height":640,"play_addr":{"uri":"$audio","url_list":["$audio"]}},"images":[{"clip_type":2,"width":1080,"height":640,"url_list":["https://p3.douyinpic.com/static.webp"]},{"clip_type":5,"live_photo_type":1,"width":1280,"height":720,"url_list":["https://p3.douyinpic.com/live-photo.webp"],"video":{"width":1280,"height":720,"bit_rate":[{"gear_name":"adapt_lowest_720_1","bit_rate":1080185,"play_addr":{"width":1280,"height":720,"url_list":["$motion"]}}],"play_addr":{"uri":"v1e00fgi0000dc9qehvog65t5q28jvc0_h264_720p_1080185","url_list":["$motion"]}}}]}}"""
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val request = chain.request()
+            when {
+                request.url.host == "v.douyin.com" -> response(request, 302, "").newBuilder()
+                    .header("Location", "https://www.iesdouyin.com/share/slides/$id/?is_slides=1")
+                    .build()
+                request.url.host == "www.iesdouyin.com" -> response(request, 200, "<html>slides shell</html>")
+                request.url.host == "www.douyin.com" && request.url.encodedPath.contains("slidesinfo") ->
+                    response(request, 200, """{"aweme_details":null,"status_code":0}""")
+                request.url.host == "www.douyin.com" -> response(request, 200, "{}")
+                request.url.host == "api.amemv.com" -> response(request, 200, detail)
+                else -> error("Unexpected host: ${request.url.host}")
+            }
+        }).build()
+
+        val result = DouyinParser(client).parse(
+            VideoLink(VideoPlatform.DOUYIN, URI("https://v.douyin.com/yyQpAvnMKUo/"), null)
+        )
+
+        assertTrue("expected live-photo success but got $result", result is ParseResult.Success)
+        val media = (result as ParseResult.Success).video
+        assertEquals(listOf("https://p3.douyinpic.com/static.webp", "https://p3.douyinpic.com/live-photo.webp"), media.images.map { it.url })
+        assertTrue(media.images[0].motionVariants.isEmpty())
+        assertEquals(motion, media.images[1].motionVariants.single().videoUrl)
+        assertEquals(listOf("720P"), media.variants.map { it.label })
+        assertEquals(motion, media.variants.single().videoUrl)
+        assertTrue(media.variants.none { it.videoUrl == audio })
+    }
+
+    @Test fun keepsMotionWhenTheSharePageHasOnlyTheSameStaticPreview() = runBlocking {
+        val id = "7715695469389312497"
+        val image = "https://p3.douyinpic.com/live-photo.webp"
+        val motion = "https://sf6-cdn-tos.douyinstatic.com/live-photo.mp4"
+        val page = """<script>"videoInfoRes":{"item_list":[{"aweme_id":"$id","images":[{"url_list":["$image"]}]}]}</script>"""
+        val detail = """{"aweme_detail":{"aweme_id":"$id","images":[{"url_list":["$image"],"video":{"width":1280,"height":720,"bit_rate":[{"gear_name":"720p","play_addr":{"width":1280,"height":720,"url_list":["$motion"]}}],"play_addr":{"url_list":["$motion"]}}}]}}"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            when (request.url.host) {
+                "www.iesdouyin.com" -> response(request, 200, page)
+                "api.amemv.com" -> response(request, 200, detail)
+                else -> error("Unexpected host: ${request.url.host}")
+            }
+        }.build()
+
+        val result = DouyinParser(client).parse(
+            VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/slides/$id/"), id)
+        )
+
+        assertTrue("expected live-photo success but got $result", result is ParseResult.Success)
+        val info = (result as ParseResult.Success).video
+        assertEquals(image, info.images.single().url)
+        assertEquals(motion, info.images.single().motionVariants.singleOrNull()?.videoUrl)
+    }
+
+    @Test fun parsesVideoWhenSlidesShareResolvesDirectlyToSlidesRoute() = runBlocking {
+        val id = "7715695469389312497"
+        val detail = """{"status_code":0,"aweme_detail":{"aweme_id":"$id","desc":"加强威龙只需一个宣传片 帅到极致就是豪","author":{"nickname":"公开作者"},"video":{"width":1080,"height":1920,"play_addr":{"uri":"v$id","url_list":["https://sf6-cdn-tos.douyinstatic.com/obj/tos-cn-ve-2774/video.mp4","https://sf11-cdn-tos.douyinstatic.com/obj/tos-cn-ve-2774/video.mp4"]},"bit_rate":[{"gear_name":"adapt_lowest_1080_1","bit_rate":1800000,"play_addr":{"width":1080,"height":1920,"url_list":["https://sf6-cdn-tos.douyinstatic.com/obj/tos-cn-ve-2774/video.mp4","https://sf11-cdn-tos.douyinstatic.com/obj/tos-cn-ve-2774/video.mp4"]}}]}}}"""
+        val observedPaths = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val request = chain.request()
+            observedPaths += "${request.url.host}${request.url.encodedPath}"
+            when {
+                request.url.host == "v.douyin.com" -> response(request, 302, "").newBuilder()
+                    .header("Location", "https://www.iesdouyin.com/share/slides/$id/?is_slides=1")
+                    .build()
+                request.url.host == "www.iesdouyin.com" -> response(request, 200, "<html>slides shell</html>")
+                request.url.host == "www.douyin.com" && request.url.encodedPath.contains("slidesinfo") ->
+                    response(request, 200, """{"aweme_details":null,"status_code":0}""")
+                request.url.host == "www.douyin.com" && request.url.encodedPath.contains("iteminfo") ->
+                    response(request, 200, "")
+                request.url.host == "www.douyin.com" -> response(request, 200, "<html>note shell</html>")
+                request.url.host == "api.amemv.com" -> response(request, 200, detail)
+                else -> error("Unexpected host: ${request.url.host}")
+            }
+        }).build()
+
+        val result = DouyinParser(client).parse(
+            VideoLink(VideoPlatform.DOUYIN, URI("https://v.douyin.com/yyQpAvnMKUo/"), null)
+        )
+
+        assertTrue("expected video success through the slides route but got $result; paths=$observedPaths", result is ParseResult.Success)
+        val video = (result as ParseResult.Success).video
+        assertEquals(id, video.id)
+        assertEquals("加强威龙只需一个宣传片 帅到极致就是豪", video.title)
+        assertEquals("公开作者", video.author)
+        assertEquals(listOf("1080P"), video.variants.map { it.label })
+        assertEquals("https://sf6-cdn-tos.douyinstatic.com/obj/tos-cn-ve-2774/video.mp4", video.variants.single().videoUrl)
+        assertEquals(listOf("https://sf11-cdn-tos.douyinstatic.com/obj/tos-cn-ve-2774/video.mp4"), video.variants.single().fallbackVideoUrls)
+        assertTrue(video.images.isEmpty())
+        assertTrue(observedPaths.contains("api.amemv.com/aweme/v1/aweme/detail/"))
+        assertTrue(observedPaths.contains("www.iesdouyin.com/share/slides/$id/"))
+        assertTrue(!observedPaths.contains("www.iesdouyin.com/share/video/$id/"))
     }
 
     @Test fun prefersOriginalImageUrlsOverDownloadAndDisplayVariants() = runBlocking {

@@ -3,12 +3,13 @@ use serde_json::{json, Value};
 use std::sync::LazyLock;
 use url::Url;
 
-pub const DOUYIN_STREAM_HOSTS: [&str; 6] = [
+pub const DOUYIN_STREAM_HOSTS: [&str; 7] = [
     "douyinvod.com",
     "snssdk.com",
     "bytecdn.cn",
     "bytecdn.com",
     "douyincdn.com",
+    "douyinstatic.com",
     "zjcdn.com",
 ];
 const IMAGE_HOSTS: [&str; 5] = [
@@ -20,8 +21,9 @@ const IMAGE_HOSTS: [&str; 5] = [
 ];
 static SHARE_SUFFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[,，][0-9]+(?:[.][0-9]+)?$").unwrap());
-static DOUYIN_ID: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"/(?:video|share/video|note|share/note)/([0-9]+)").unwrap());
+static DOUYIN_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"/(?:video|share/video|share/slides|note|share/note)/([0-9]+)").unwrap()
+});
 static QUERY_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:modal_id|aweme_id)=([0-9]+)").unwrap());
 static BVID: LazyLock<Regex> =
@@ -123,7 +125,7 @@ pub fn parse_link(input: &str) -> Value {
         '\\', '，', ',', '。', '.', '！', '!', '？', '?', ')', '）', '】', ']',
     ]);
     let Some(url) = strict_url(raw) else {
-        return json!({"error":"请提供安全的 HTTPS 视频链接"});
+        return json!({"error":"请提供安全的 HTTPS 分享链接"});
     };
     if url.port().is_some_and(|port| port != 443) {
         return json!({"error":"链接地址不安全"});
@@ -175,7 +177,7 @@ pub fn parse_link(input: &str) -> Value {
         }
         "bilibili.com" | "www.bilibili.com" => match BVID.captures(url.path()) {
             Some(capture) => json!({"platform":"BILIBILI","uri":raw,"id":capture[1].to_owned()}),
-            None => json!({"error":"请提供单个视频页面链接"}),
+            None => json!({"error":"请提供单条视频或图文链接"}),
         },
         _ => json!({"error":"暂不支持该平台"}),
     }

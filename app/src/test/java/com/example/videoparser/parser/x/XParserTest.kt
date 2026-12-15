@@ -55,6 +55,7 @@ class XParserTest {
         assertTrue(result.toString(),result is ParseResult.Success)
         val info=(result as ParseResult.Success).video
         assertEquals(2,info.images.size)
+        assertTrue(info.images.all { it.motionVariants.isEmpty() })
         assertEquals("https://pbs.twimg.com/media/one.jpg?name=orig",info.images.first().url)
         assertEquals(listOf("cdn.syndication.twimg.com","api.fxtwitter.com"),hosts)
     }

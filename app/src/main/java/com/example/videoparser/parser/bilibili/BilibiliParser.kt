@@ -7,6 +7,7 @@ import com.example.videoparser.link.VideoLink
 import com.example.videoparser.model.*
 import com.example.videoparser.parser.VideoParser
 import com.example.videoparser.parser.readParserText
+import com.example.videoparser.parser.isRetryableHttpStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -94,7 +95,6 @@ class BilibiliParser(private val client: OkHttpClient, private val cookieHeader:
     }
 
     private fun failure(reason: ParseFailure) = ParseResult.Failure(reason)
-    private fun isRetryableHttpStatus(status: Int) = status == 408 || status == 425 || status == 429 || status in 500..599
     private companion object {
         const val DEFAULT_QUALITY = 32
         const val MAX_REQUEST_ATTEMPTS = 3

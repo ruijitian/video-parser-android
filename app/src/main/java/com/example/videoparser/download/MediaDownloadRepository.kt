@@ -1,5 +1,7 @@
 package com.example.videoparser.download
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.content.ContentValues
 import android.content.Context
 import android.os.Build
@@ -13,6 +15,7 @@ import com.example.videoparser.core.RustCore
 import com.example.videoparser.model.MediaVariant
 import com.example.videoparser.model.MediaImage
 import com.example.videoparser.model.VideoPlatform
+import com.example.videoparser.parser.isRetryableHttpStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,8 +24,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import java.io.File
+import java.io.OutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.net.URI
@@ -48,54 +51,21 @@ class MediaDownloadRepository(private val context: Context, private val client: 
     suspend fun downloadImage(image: MediaImage, displayName: String, onProgress: (Long, Long) -> Unit = { _, _ -> }): Result<Uri> = withContext(Dispatchers.IO) {
         val temp = File.createTempFile("image-", ".img", context.cacheDir)
         val job = currentCoroutineContext()[Job]
-        var inserted: Uri? = null
         try {
 
-            val mime = firstSuccessfulCandidate(listOf(image.url) + image.fallbackUrls) { candidate ->
-                var uri = checkedImageUri(candidate)
-                var response = safeClient.newCall(imageRequest(uri)).execute()
-                var redirects = 0
-                while (response.code in 300..399) {
-                    if (redirects++ >= MAX_REDIRECTS) { response.close(); error("图片地址重定向次数过多") }
-                    val location = response.header("Location") ?: run { response.close(); error("图片地址重定向缺少目标") }
-                    response.close()
-                    uri = checkedImageUri(uri.resolve(location).toString())
-                    response = safeClient.newCall(imageRequest(uri)).execute()
-                }
-                response.use { r ->
-                    check(r.isSuccessful) { "图片请求失败：HTTP ${r.code}" }
-                    val body = r.body ?: error("图片内容为空")
-                    val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }?.lowercase() ?: "image/jpeg"
-                    require(mime in ALLOWED_IMAGE_TYPES) { "响应不是受支持的图片格式" }
-                    val length = body.contentLength()
-                    require(length <= MAX_IMAGE_BYTES) { "图片超过 30 MiB 限制" }
-                    body.byteStream().use { input -> temp.outputStream().buffered(COPY_BUFFER_BYTES).use { output ->
-                        copyDownload(input, output, length, MAX_IMAGE_BYTES, onProgress, { job?.ensureActive() })
-                    } }
-                    mime
-                }
-            }
+            val mime = downloadImageToTemp(image, temp, job, onProgress)
             require(temp.length() > 0) { "图片内容为空" }
-            val safeName = displayName.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").trim().take(80).ifBlank { "image" }
+            val safeName = safeMediaName(displayName, "image")
             val extension = when (mime) { "image/png" -> "png"; "image/webp" -> "webp"; "image/avif" -> "avif"; else -> "jpg" }
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "$safeName.$extension")
-                put(MediaStore.Images.Media.MIME_TYPE, mime)
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/VideoParser")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-            inserted = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("无法创建图片文件")
-            context.contentResolver.openOutputStream(inserted!!, "w")!!.use { output -> temp.inputStream().buffered(COPY_BUFFER_BYTES).use { it.copyTo(output, COPY_BUFFER_BYTES) } }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val publish = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-                check(context.contentResolver.update(inserted!!, publish, null, null) > 0) { "图片文件发布失败" }
-            }
-            Result.success(inserted!!)
+            val values = mediaValues("$safeName.$extension", mime, "Pictures/VideoParser")
+            Result.success(publishMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values, job) { output ->
+                temp.inputStream().buffered(COPY_BUFFER_BYTES).use {
+                    copyDownload(it, output, temp.length(), MAX_IMAGE_BYTES, { _, _ -> }, { job?.ensureActive() })
+                }
+            })
         } catch (cancelled: CancellationException) {
-            inserted?.let { context.contentResolver.delete(it, null, null) }
             throw cancelled
-        } catch (error: Throwable) {
-            inserted?.let { context.contentResolver.delete(it, null, null) }
+        } catch (error: Exception) {
             Result.failure(error)
         } finally { temp.delete() }
     }
@@ -105,56 +75,19 @@ class MediaDownloadRepository(private val context: Context, private val client: 
         val audioTemp = variant.audioUrl?.let { File.createTempFile("audio-", ".m4a", context.cacheDir) }
         val muxedTemp = audioTemp?.let { File.createTempFile("muxed-", ".mp4", context.cacheDir) }
         val job = currentCoroutineContext()[Job]
-        var inserted: Uri? = null
         try {
 
-            firstSuccessfulCandidate(downloadCandidateUrls(variant)) { candidate ->
-                retryTransientCandidate {
-                    val responseType = downloadCandidateToTemp(
-                        candidate,
-                        platform,
-                        variant.refererUrl,
-                        safeClient,
-                        videoTemp,
-                        job,
-                        onProgress
-                    )
-                    if (audioTemp == null && !isMp4(videoTemp)) {
-                        throw IOException("下载响应不是有效 MP4（Content-Type=${responseType ?: "未知"}）")
-                    }
-                    responseType
+            val outputTemp = downloadVideoToTemp(variant, platform, videoTemp, audioTemp, muxedTemp, job, onProgress)
+            val safeName = safeMediaName(displayName, "video")
+            val values = mediaValues("$safeName.mp4", "video/mp4", "Movies/VideoParser")
+            Result.success(publishMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values, job) { output ->
+                outputTemp.inputStream().buffered(COPY_BUFFER_BYTES).use {
+                    copyDownload(it, output, outputTemp.length(), MAX_BYTES, { _, _ -> }, { job?.ensureActive() })
                 }
-            }
-            val outputTemp = if (audioTemp != null && muxedTemp != null) {
-                firstSuccessfulCandidate(downloadCandidateAudioUrls(variant)) { candidate ->
-                    retryTransientCandidate {
-                        downloadCandidateToTemp(candidate, platform, variant.refererUrl, safeClient, audioTemp, job) { _, _ -> }
-                    }
-                }
-                muxDashStreams(videoTemp, audioTemp, muxedTemp)
-                require(isMp4(muxedTemp)) { "视频和音频合成失败" }
-                require(muxedTemp.length() <= MAX_BYTES) { "视频文件超过 4 GiB 限制" }
-                muxedTemp
-            } else videoTemp
-            val safeName = displayName.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").trim().take(80).ifBlank { "video" }
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, "$safeName.mp4")
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/VideoParser")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.IS_PENDING, 1)
-            }
-            inserted = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: error("无法创建媒体文件")
-            context.contentResolver.openOutputStream(inserted!!, "w")!!.use { output -> outputTemp.inputStream().buffered(COPY_BUFFER_BYTES).use { it.copyTo(output, COPY_BUFFER_BYTES) } }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                check(context.contentResolver.update(inserted!!, publish, null, null) > 0) { "媒体文件发布失败" }
-            }
-            Result.success(inserted!!)
+            })
         } catch (cancelled: CancellationException) {
-            inserted?.let { context.contentResolver.delete(it, null, null) }
             throw cancelled
-        } catch (error: Throwable) {
-            inserted?.let { context.contentResolver.delete(it, null, null) }
+        } catch (error: Exception) {
             Result.failure(error)
         } finally {
             videoTemp.delete()
@@ -163,40 +96,140 @@ class MediaDownloadRepository(private val context: Context, private val client: 
         }
     }
 
+    suspend fun downloadMotionPhoto(
+        image: MediaImage, variant: MediaVariant, displayName: String, platform: VideoPlatform,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): Result<Uri> = withContext(Dispatchers.IO) {
+        val cover = File.createTempFile("motion-cover-", ".img", context.cacheDir)
+        val jpeg = File.createTempFile("motion-jpeg-", ".jpg", context.cacheDir)
+        val video = File.createTempFile("motion-video-", ".mp4", context.cacheDir)
+        val audio = variant.audioUrl?.let { File.createTempFile("motion-audio-", ".m4a", context.cacheDir) }
+        val muxed = audio?.let { File.createTempFile("motion-muxed-", ".mp4", context.cacheDir) }
+        val job = currentCoroutineContext()[Job]
+        try {
+            downloadImageToTemp(image, cover, job) { _, _ -> }
+            job?.ensureActive()
+            // Re-encode the primary image so WebP/AVIF sources become a real JPEG,
+            // without carrying stale XMP/EXIF offsets from an upstream container.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(cover.absolutePath, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0) { "无法读取实况封面尺寸" }
+            var sample = 1
+            while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > 16_000_000) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bitmap = BitmapFactory.decodeFile(cover.absolutePath, options) ?: error("无法解码实况封面")
+            try {
+                jpeg.outputStream().buffered(COPY_BUFFER_BYTES).use {
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)) { "实况封面转换失败" }
+                }
+            } finally { bitmap.recycle() }
+            val motionVideo = downloadVideoToTemp(variant, platform, video, audio, muxed, job, onProgress)
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(motionVideo.absolutePath)
+                findTrack(extractor, "video/")
+            } finally { extractor.release() }
+            job?.ensureActive()
+            val safeName = safeMediaName(displayName, "motion")
+            val values = mediaValues("${safeName}.MP.jpg", "image/jpeg", "Pictures/VideoParser")
+            Result.success(publishMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values, job) { output ->
+                writeMotionPhoto(jpeg, motionVideo, output) { job?.ensureActive() }
+            })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        } finally {
+            cover.delete(); jpeg.delete(); video.delete(); audio?.delete(); muxed?.delete()
+        }
+    }
+
+    private fun mediaValues(name: String, mime: String, directory: String) = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+
+    private fun publishMedia(collection: Uri, values: ContentValues, job: Job?, write: (OutputStream) -> Unit): Uri {
+        job?.ensureActive()
+        val resolver = context.contentResolver
+        val uri = resolver.insert(collection, values) ?: error("无法创建媒体文件")
+        try {
+            resolver.openOutputStream(uri, "w")?.buffered(COPY_BUFFER_BYTES)?.use(write) ?: error("无法写入媒体文件")
+            job?.ensureActive()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                check(resolver.update(uri, publish, null, null) > 0) { "媒体文件发布失败" }
+            }
+            return uri
+        } catch (error: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }.exceptionOrNull()?.let(error::addSuppressed)
+            throw error
+        }
+    }
+
+    private fun downloadVideoToTemp(
+        variant: MediaVariant, platform: VideoPlatform, video: File, audio: File?, muxed: File?,
+        job: Job?, onProgress: (Long, Long) -> Unit
+    ): File {
+        firstSuccessfulCandidate(downloadCandidateUrls(variant)) { candidate ->
+            retryTransientCandidate {
+                val type = downloadCandidateToTemp(candidate, platform, variant.refererUrl, video, job, onProgress)
+                if (audio == null && !isMp4(video)) throw IOException("下载响应不是有效 MP4（Content-Type=${type ?: "未知"}）")
+            }
+        }
+        if (audio == null || muxed == null) return video
+        firstSuccessfulCandidate(downloadCandidateAudioUrls(variant)) { candidate ->
+            retryTransientCandidate {
+                downloadCandidateToTemp(candidate, platform, variant.refererUrl, audio, job) { _, _ -> }
+            }
+        }
+        muxDashStreams(video, audio, muxed)
+        require(isMp4(muxed)) { "视频和音频合成失败" }
+        require(muxed.length() <= MAX_BYTES) { "视频文件超过 4 GiB 限制" }
+        return muxed
+    }
+
+    private fun downloadImageToTemp(image: MediaImage, temp: File, job: Job?, onProgress: (Long, Long) -> Unit): String {
+        return firstSuccessfulCandidate((listOf(image.url) + image.fallbackUrls).distinct()) { candidate ->
+            safeClient.executeMediaRequest(candidate, "图片地址", ::checkedImageUri, ::imageRequest, { job?.ensureActive() }).use { r ->
+                check(r.isSuccessful) { "图片请求失败：HTTP ${r.code}" }
+                val body = r.body ?: error("图片内容为空")
+                val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }?.lowercase() ?: "image/jpeg"
+                require(mime in ALLOWED_IMAGE_TYPES) { "响应不是受支持的图片格式" }
+                val length = body.contentLength()
+                require(length <= MAX_IMAGE_BYTES) { "图片超过 30 MiB 限制" }
+                body.byteStream().use { input -> temp.outputStream().buffered(COPY_BUFFER_BYTES).use { output ->
+                    copyDownload(input, output, length, MAX_IMAGE_BYTES, onProgress, { job?.ensureActive() })
+                } }
+                mime
+            }
+        }
+    }
+
     private fun downloadCandidateToTemp(
         initialUrl: String,
         platform: VideoPlatform,
         refererUrl: String?,
-        safeClient: OkHttpClient,
         temp: File,
         job: Job?,
         onProgress: (Long, Long) -> Unit
     ): String? {
-        var source = checkedStreamUri(initialUrl)
-        var response: Response = safeClient.newCall(request(source, platform, refererUrl)).execute()
-        var redirects = 0
-        while (response.code in 300..399) {
-            if (redirects++ >= MAX_REDIRECTS) { response.close(); error("下载地址重定向次数过多") }
-            val location = response.header("Location") ?: run { response.close(); error("下载地址重定向缺少目标") }
-            response.close()
-            source = checkedStreamUri(source.resolve(location).toString())
-            response = safeClient.newCall(request(source, platform, refererUrl)).execute()
-        }
-        var responseType: String? = null
-        response.use { r ->
-            if (r.code == 408 || r.code == 425 || r.code == 429 || r.code in 500..599) {
+        return safeClient.executeMediaRequest(initialUrl, "下载地址", ::checkedStreamUri,
+            { request(it, platform, refererUrl) }, { job?.ensureActive() }).use { r ->
+            if (isRetryableHttpStatus(r.code)) {
                 throw IOException("下载请求暂时失败：HTTP ${r.code}")
             }
             check(r.isSuccessful) { "下载请求失败：HTTP ${r.code}" }
             val body = r.body ?: error("下载内容为空")
-            responseType = body.contentType()?.toString()
             val length = body.contentLength()
             require(length <= MAX_BYTES) { "视频文件超过 4 GiB 限制" }
             body.byteStream().use { input -> temp.outputStream().buffered(COPY_BUFFER_BYTES).use { output ->
                 copyDownload(input, output, length, MAX_BYTES, onProgress, { job?.ensureActive() })
             } }
+            body.contentType()?.toString()
         }
-        return responseType
     }
 
     private fun request(uri: URI, platform: VideoPlatform, refererUrl: String?): Request {
@@ -296,12 +329,16 @@ class MediaDownloadRepository(private val context: Context, private val client: 
 
     private companion object {
         const val MAX_BYTES = 4L * 1024 * 1024 * 1024
-        const val MAX_REDIRECTS = 5
         const val SAMPLE_BUFFER_BYTES = 16 * 1024 * 1024
         const val MAX_IMAGE_BYTES = 30L * 1024 * 1024
         val ALLOWED_IMAGE_TYPES = setOf("image/jpeg", "image/png", "image/webp", "image/avif")
     }
 }
+
+private val UNSAFE_MEDIA_NAME = Regex("[^\\p{L}\\p{N}._ -]")
+
+internal fun safeMediaName(displayName: String, fallback: String): String =
+    displayName.replace(UNSAFE_MEDIA_NAME, "_").trim().take(80).ifBlank { fallback }
 
 internal fun validatedDownloadReferer(raw: String?, platform: VideoPlatform): String? = raw?.let {
     RustCore.url(it, when (platform) {
@@ -357,6 +394,3 @@ internal fun <T> retryTransientCandidate(
     }
     error("下载重试次数配置无效")
 }
-
-
-

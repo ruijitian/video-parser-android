@@ -27,8 +27,8 @@ android {
         applicationId = "com.example.videoparser"
         minSdk = 26
         targetSdk = 34
-        versionCode = 29
-        versionName = "0.13.0"
+        versionCode = 42
+        versionName = "0.13.13"
         ndk { abiFilters += targetAbis }
     }
     signingConfigs {

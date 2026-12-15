@@ -48,6 +48,42 @@ class DouyinPlaybackQualityTest {
         assertTrue(variants.all { !it.videoUrl.contains("playwm") })
     }
 
+    @Test fun discoversOriginalMotionPhotoQualityWhenDetailAdvertisesOnly720p() = runBlocking {
+        val noteId = "7719397545487826362"
+        val motionId = "v1e00fgi0000dcgcu9fog65vfjancuo0"
+        val motionUrl = "https://v99-coldx.douyinvod.com/motion-original.mp4"
+        val detail = """{"status_code":0,"aweme_detail":{"aweme_id":"$noteId","images":[{"url_list":["https://p3.douyinpic.com/static.jpg"]},{"url_list":["https://p3.douyinpic.com/live.jpg"],"video":{"width":720,"height":960,"play_addr":{"uri":"$motionId","width":720,"height":960,"url_list":["https://v99-coldx.douyinvod.com/motion-720.mp4"]},"bit_rate":[{"gear_name":"normal_720_0","bit_rate":679016,"play_addr":{"width":720,"height":960,"url_list":["https://v99-coldx.douyinvod.com/motion-720.mp4"]}}]}}]}}"""
+        val mp4 = box("ftyp", ByteArray(16)) + movie(1440, 1920)
+        val requestedRatios = mutableListOf<String?>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            when (request.url.host) {
+                "www.iesdouyin.com" -> response(request, 200, "<html>slides shell</html>")
+                "www.douyin.com" -> response(request, 200, """{"aweme_details":null,"status_code":0}""")
+                "api.amemv.com" -> response(request, 200, detail)
+                "aweme.snssdk.com" -> {
+                    requestedRatios += request.url.queryParameter("ratio")
+                    response(request, 302, byteArrayOf()).newBuilder()
+                        .header("Location", motionUrl)
+                        .build()
+                }
+                "v99-coldx.douyinvod.com" -> responseBytes(request, 206, mp4).newBuilder()
+                    .header("Content-Range", "bytes 0-${mp4.lastIndex}/${mp4.size}")
+                    .build()
+                else -> error("Unexpected host: ${request.url.host}")
+            }
+        }.build()
+
+        val result = DouyinParser(client).parse(
+            VideoLink(VideoPlatform.DOUYIN, URI("https://www.iesdouyin.com/share/slides/$noteId/"), noteId)
+        ) as ParseResult.Success
+
+        val motion = result.video.images[1].motionVariants
+        assertTrue("the original-quality route should be probed", "default" in requestedRatios)
+        assertEquals(listOf("2K", "720P"), motion.map { it.label })
+        assertEquals(motionUrl, motion.first().videoUrl)
+    }
+
     @Test fun doesNotLabelDownscaledResponsesUsingRequestedRatiosOrSourceDimensions() = runBlocking {
         val client = playbackClient { request ->
             val bytes = box("ftyp", ByteArray(16)) + movie(1920, 1080)
@@ -136,6 +172,9 @@ class DouyinPlaybackQualityTest {
     private fun quality(edge: Int) = """{"gear_name":"normal_${edge}_0","play_addr":{"width":${edge * 16 / 9},"height":$edge,"url_list":["https://v3.douyinvod.com/$edge.mp4"]}}"""
     private fun response(r: Request, code: Int, bytes: ByteArray) = Response.Builder().request(r)
         .protocol(Protocol.HTTP_1_1).code(code).message("fixture").body(bytes.toResponseBody()).build()
+    private fun response(request: Request, code: Int, body: String) = responseBytes(request, code, body.toByteArray())
+    private fun responseBytes(request: Request, code: Int, body: ByteArray) = Response.Builder().request(request)
+        .protocol(Protocol.HTTP_1_1).code(code).message("fixture").body(body.toResponseBody()).build()
     private fun box(type: String, payload: ByteArray) = ByteBuffer.allocate(8 + payload.size)
         .putInt(8 + payload.size).put(type.toByteArray(Charsets.US_ASCII)).put(payload).array()
     private fun movie(width: Int, height: Int): ByteArray {

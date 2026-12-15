@@ -1,7 +1,6 @@
 package com.example.videoparser.parser.douyin
 
 import com.example.videoparser.model.MediaVariant
-import com.example.videoparser.core.DouyinMedia
 import com.example.videoparser.core.RustCore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -15,11 +14,11 @@ import java.util.concurrent.TimeUnit
 
 /** Public playback may expose renditions omitted by the detail API. Never trust the requested ratio. */
 internal suspend fun probeDouyinPlaybackVariants(
-    media: DouyinMedia, videoId: String, referer: String, client: OkHttpClient, userAgent: String,
-    existingShortEdge: Int
+    mediaId: String?, sourceEdge: Int, videoId: String, referer: String,
+    client: OkHttpClient, userAgent: String, existingShortEdge: Int
 ): List<MediaVariant> = coroutineScope {
-    val mediaId = media.mediaId ?: return@coroutineScope emptyList()
-    val ratios = RustCore.decode("ratios", mediaId, Array<String>::class.java, media.sourceEdge.toString() + ":" + existingShortEdge)
+    val id = mediaId ?: return@coroutineScope emptyList()
+    val ratios = RustCore.decode("ratios", id, Array<String>::class.java, sourceEdge.toString() + ":" + existingShortEdge)
         ?: return@coroutineScope emptyList()
     if (ratios.isEmpty()) return@coroutineScope emptyList()
     val probeClient = client.newBuilder().callTimeout(6, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS)
@@ -27,7 +26,7 @@ internal suspend fun probeDouyinPlaybackVariants(
     ratios.map { ratio -> async {
         try {
             val playUrl = HttpUrl.Builder().scheme("https").host("aweme.snssdk.com")
-                .addPathSegments("aweme/v1/play/").addQueryParameter("video_id", mediaId)
+                .addPathSegments("aweme/v1/play/").addQueryParameter("video_id", id)
                 .addQueryParameter("ratio", ratio).addQueryParameter("line", "0").build().toString()
             val verified = probeMp4(playUrl, probeClient, referer, userAgent) ?: return@async null
             val edge = minOf(verified.width, verified.height)
@@ -45,6 +44,7 @@ internal suspend fun probeDouyinPlaybackVariants(
 private data class VerifiedPlayback(val width: Int, val height: Int, val url: String)
 private data class ProbeChunk(val bytes: ByteArray, val url: String, val total: Long?)
 private const val PROBE_BYTES = 128 * 1024
+private val CONTENT_RANGE = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+|[*])")
 
 private fun probeMp4(url: String, client: OkHttpClient, referer: String, userAgent: String): VerifiedPlayback? {
     var offset = 0L
@@ -76,7 +76,7 @@ private fun readProbeRange(url: String, offset: Long, client: OkHttpClient, refe
                 if (response.code != 200 && response.code != 206) return null
                 if (offset > 0 && response.code != 206) return null
                 val range = response.header("Content-Range")?.let {
-                    Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+|[*])").matchEntire(it)
+                    CONTENT_RANGE.matchEntire(it)
                 }
                 if (response.code == 206 && range?.groupValues?.get(1)?.toLongOrNull() != offset) return null
                 val body = response.body ?: return null
@@ -90,7 +90,7 @@ private fun readProbeRange(url: String, offset: Long, client: OkHttpClient, refe
                         used += read
                     }
                 }
-                return ProbeChunk(bytes.copyOf(used), uri.toString(), range?.groupValues?.get(3)?.toLongOrNull())
+                return ProbeChunk(if (used == bytes.size) bytes else bytes.copyOf(used), uri.toString(), range?.groupValues?.get(3)?.toLongOrNull())
             }
         }
     }

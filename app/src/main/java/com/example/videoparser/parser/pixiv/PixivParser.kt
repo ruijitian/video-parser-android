@@ -9,6 +9,7 @@ import com.example.videoparser.model.VideoInfo
 import com.example.videoparser.model.VideoPlatform
 import com.example.videoparser.parser.VideoParser
 import com.example.videoparser.parser.readParserText
+import com.example.videoparser.parser.isRetryableHttpStatus
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
@@ -123,7 +124,7 @@ class PixivParser(client: OkHttpClient) : VideoParser {
         repeat(MAX_ATTEMPTS) { attempt ->
             try {
                 publicClient.newCall(request).execute().use { response ->
-                    if (response.code in TRANSIENT_CODES) {
+                    if (isRetryableHttpStatus(response.code)) {
                         if (attempt + 1 < MAX_ATTEMPTS) {
                             delay(RETRY_DELAY_MS)
                             return@use
@@ -171,7 +172,6 @@ class PixivParser(client: OkHttpClient) : VideoParser {
             "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
         const val MAX_ATTEMPTS = 2
         const val RETRY_DELAY_MS = 250L
-        val TRANSIENT_CODES = setOf(408, 425, 429).plus(500..599)
     }
 }
 
@@ -196,6 +196,27 @@ internal fun sanitizePixivCookie(raw: String?): String? {
         add("PHPSESSID=$session")
         cookies["device_token"]?.let { add("device_token=$it") }
     }.joinToString("; ")
+}
+
+internal fun pixivCookieFromOfficialOrigins(homeCookie: String?, accountCookie: String?): String? =
+    sanitizePixivCookie(listOfNotNull(homeCookie, accountCookie).joinToString("; "))
+
+internal enum class PixivLoginAction {
+    PAGE_LOADED,
+    USER_CONFIRMED
+}
+
+internal fun pixivCookieForExplicitSubmission(rawCookie: String?, action: PixivLoginAction): String? =
+    if (action == PixivLoginAction.USER_CONFIRMED) sanitizePixivCookie(rawCookie) else null
+
+internal const val PIXIV_NOVEL_PREVIEW_LIMIT = 320
+
+internal fun pixivNovelPreview(text: String): String {
+    val body = text.trim()
+    val codePoints = body.codePointCount(0, body.length)
+    if (codePoints <= PIXIV_NOVEL_PREVIEW_LIMIT) return body
+    val end = body.offsetByCodePoints(0, PIXIV_NOVEL_PREVIEW_LIMIT)
+    return body.substring(0, end).trimEnd() + "\n\n…预览已截断，完整内容可保存为 TXT。"
 }
 
 private const val MAX_COOKIE_CHARS = 8192
