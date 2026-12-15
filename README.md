@@ -55,7 +55,7 @@ rustup target add --toolchain 1.100.1 aarch64-linux-android
 | Miuix 界面、官方 WebView 登录 | Kotlin / Compose |
 | HTTP、下载、媒体库、DASH 合成 | Kotlin / Android / OkHttp |
 
-本项目并非全部使用 Rust。当前应用版本为 **0.13.13 / 42**，Rust 桥接协议版本为 **0.13.13**。默认生成 ARM64 Release，具体大小及 SHA-256 以该版本 Release 附件为准；其他 ABI、签名和工具环境可能使体积不同。Pixiv 适配没有新增依赖库。性能优化主要来自减少重复请求、限制扫描、复用缓冲及进度节流，未承诺网络速度倍数。
+本项目并非全部使用 Rust。当前应用版本为 **0.13.13 / versionCode 42**，Rust 桥接协议版本为 **0.13.13**。当前版本已完成测试；Release 页面提供 ARM64 APK、SHA-256 和版本测试摘要。默认构建体积会受 ABI、签名和工具环境影响。Pixiv 适配没有新增依赖库。性能优化主要来自减少重复请求、限制扫描、复用缓冲及进度节流，未承诺网络速度倍数。
 
 ## 使用范围与限制
 

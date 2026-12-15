@@ -114,6 +114,12 @@ Remove-Item Env:VP_KEYSTORE_PASSWORD,Env:VP_KEY_PASSWORD
 
 ## 6. 测试与校验
 
+### 0.13.13 已验证版本
+
+当前发布版本为 0.13.13 / versionCode 42（ARM64），已完成测试。对应构建记录为 Android Release JVM/JNI 101 项、Rust 26 项，`cargo fmt --check`、Clippy `-D warnings`、Release Lint、APK 签名和 Android 16 KiB 对齐检查均已执行。Release Lint 为 0 errors / 20 warnings；警告详情以构建报告为准。APK 大小为 3,583,343 bytes，SHA-256 为 `83200832CE1D441877DA2BC336FECEF59FC58E6389FE9391A52AF31D44634444`。APK 使用本机 Android Debug 测试证书签名。
+
+上述结果对应已发布构建。自行构建时仍应重新执行以下校验；构建成功不代表平台接口、网络环境或所有设备相册的行为永久一致。
+
 ```powershell
 # Rust 独立验证：从 crate 目录运行，确保 rust-toolchain.toml 生效
 Push-Location native-core

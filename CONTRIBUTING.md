@@ -11,7 +11,9 @@
 1. Fork 仓库并建立主题分支，一个 PR 聚焦一个问题。
 2. Rust 变更运行 `cargo fmt`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（在 native-core 中执行）。
 3. Android / JNI 变更运行 `:app:testReleaseUnitTest :app:lintRelease :app:assembleRelease`；涉及混淆时验证真实 Release 包。
-4. 行为、依赖或编译方式变化需同步文档和 CHANGELOG，说明已验证与未验证范围。
+4. 行为、依赖或编译方式变化需同步 README、相关 `docs/` 页面和 CHANGELOG；明确版本号、测试证据及仍未覆盖的范围，保持 Release 说明与仓库文档一致。
 5. 保留 Cargo.lock、Gradle Wrapper 和必要 JNI / DTO 保留规则。不要提交缓存、密钥、APK 或抓取的账号数据。
+
+当前版本的测试命令、工具版本和验证结果见 [编译指南](docs/BUILDING.md)；发布变更见 [更新记录](CHANGELOG.md)。
 
 新增特性请先讨论范围。保持 Miuix、系统深色模式和扁平界面；避免为简单变更新增大型依赖。贡献者应确保有权提交相应代码或素材，原创代码贡献沿用项目 MIT 许可。
