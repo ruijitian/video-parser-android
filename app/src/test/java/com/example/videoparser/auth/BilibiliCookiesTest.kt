@@ -21,6 +21,22 @@ class BilibiliCookiesTest {
         assertEquals("SESSDATA=abc%2Fdef==; bili_jct=csrf; DedeUserID=123", filtered)
     }
 
+    @Test fun convertsOnlySanitizedAccountCookiesForTheOfficialBilibiliWebViewDomain() {
+        val cookies = BilibiliCookies.webViewSetCookieHeaders(
+            "SESSDATA=abc%2Fdef==; bili_jct=csrf; DedeUserID=123; tracking=discard"
+        )
+
+        assertEquals(
+            listOf(
+                "SESSDATA=abc%2Fdef==; Domain=bilibili.com; Path=/; Secure; HttpOnly",
+                "bili_jct=csrf; Domain=bilibili.com; Path=/; Secure; HttpOnly",
+                "DedeUserID=123; Domain=bilibili.com; Path=/; Secure; HttpOnly"
+            ),
+            cookies
+        )
+        assertTrue(cookies.none { it.contains("tracking") })
+    }
+
     @Test fun rejectsCookieHeadersWithoutSessionOrWithHeaderInjection() {
         assertNull(BilibiliCookies.sanitize("bili_jct=csrf; DedeUserID=123"))
         assertNull(BilibiliCookies.sanitize("SESSDATA=valid\r\nX-Injected=yes"))

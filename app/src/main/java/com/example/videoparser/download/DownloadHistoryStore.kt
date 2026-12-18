@@ -31,6 +31,10 @@ class DownloadHistoryStore(context: Context) {
 
     fun remove(id: String) = save(list().filterNot { it.id == id })
 
+    fun clear() {
+        preferences.edit().remove(KEY_RECORDS).apply()
+    }
+
     private fun save(records: List<DownloadRecord>) {
         val array = JSONArray()
         records.take(MAX_RECORDS).forEach { record ->

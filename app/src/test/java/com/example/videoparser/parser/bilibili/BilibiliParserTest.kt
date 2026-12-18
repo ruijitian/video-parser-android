@@ -17,6 +17,22 @@ import org.junit.Test
 import java.net.URI
 
 class BilibiliParserTest {
+    @Test fun resolvesMobileBilibiliSpaceShortLinkAsAProfileWithoutVideoApiCalls() = runBlocking {
+        val mid = "3537107247172282"
+        var requests = 0
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            requests++
+            assertEquals("b23.tv", chain.request().url.host)
+            response(chain.request(), 302, "")
+                .newBuilder().header("Location", "https://m.bilibili.com/space/$mid?plat_id=1&share_from=space").build()
+        }.build()
+
+        val result = BilibiliParser(client).parse(VideoLink.parse("https://b23.tv/Pj880f6").getOrThrow())
+
+        assertEquals(ParseResult.Profile(VideoPlatform.BILIBILI, mid), result)
+        assertEquals(1, requests)
+    }
+
     @Test fun retriesTemporaryApiFailuresWithinTheFirstParseCall() = runBlocking {
         val bvid = "BV1dhCWzHEzx"
         val viewJson = """{"code":0,"data":{"bvid":"$bvid","cid":44352471789,"title":"首次请求重试","owner":{"name":"测试作者"}}}"""
@@ -43,6 +59,24 @@ class BilibiliParserTest {
         assertTrue("expected first-try parsing to recover automatically but got $result", result is ParseResult.Success)
         assertEquals(mapOf("/x/web-interface/view" to 2, "/x/player/playurl" to 2), attempts)
         assertEquals(mediaUrl, (result as ParseResult.Success).video.variants.single().videoUrl)
+    }
+
+    @Test fun doesNotRepeatSuccessfulHttpResponseWhenPayloadCannotBeDecoded() = runBlocking {
+        val bvid = "BV1dhCWzHEzx"
+        var viewRequests = 0
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.encodedPath == "/x/web-interface/view") {
+                viewRequests++
+                response(chain.request(), 200, "<html>not json</html>")
+            } else error("No media request should follow a malformed view response")
+        }.build()
+
+        val result = BilibiliParser(client).parse(
+            VideoLink(VideoPlatform.BILIBILI, URI("https://www.bilibili.com/video/$bvid/"), bvid)
+        )
+
+        assertTrue(result is com.example.videoparser.model.ParseResult.Failure)
+        assertEquals(1, viewRequests)
     }
 
     @Test fun retriesTemporaryShortLinkFailureWithinTheFirstParseCall() = runBlocking {

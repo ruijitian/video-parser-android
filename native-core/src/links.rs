@@ -28,6 +28,8 @@ static QUERY_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:modal_id|aweme_id)=([0-9]+)").unwrap());
 static BVID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/video/(BV[0-9A-Za-z]{10,})").unwrap());
+static BILIBILI_MID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/(?:space/)?([0-9]{1,20})(?:/video)?/?$").unwrap());
 static X_STATUS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]{1,20})(?:/(?:video|photo)/[1-9][0-9]*)?/?$",
@@ -37,6 +39,8 @@ static X_STATUS: LazyLock<Regex> = LazyLock::new(|| {
 static PIXIV_ARTWORK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/artworks/([0-9]{1,20})/?$").unwrap());
 static PIXIV_NOVEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/novel/show\.php$").unwrap());
+static DOUYIN_USER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/(?:share/)?user/([A-Za-z0-9_-]{8,128})/?$").unwrap());
 
 pub fn host_matches(host: &str, roots: &[&str]) -> bool {
     roots.iter().any(|root| {
@@ -170,15 +174,26 @@ pub fn parse_link(input: &str) -> Value {
         | "iesdouyin.com"
             if url.path().len() > 1 =>
         {
-            json!({"platform":"DOUYIN","uri":raw,"id":id})
+            if let Some(capture) = DOUYIN_USER.captures(url.path()) {
+                let sec_uid = &capture[1];
+                json!({"platform":"DOUYIN","kind":"USER","uri":format!("https://www.douyin.com/user/{sec_uid}"),"id":sec_uid})
+            } else {
+                json!({"platform":"DOUYIN","uri":raw,"id":id})
+            }
         }
         "b23.tv" | "bili2233.cn" if url.path().len() > 1 => {
             json!({"platform":"BILIBILI","uri":raw,"id":null})
         }
-        "bilibili.com" | "www.bilibili.com" => match BVID.captures(url.path()) {
-            Some(capture) => json!({"platform":"BILIBILI","uri":raw,"id":capture[1].to_owned()}),
-            None => json!({"error":"请提供单条视频或图文链接"}),
-        },
+        "bilibili.com" | "www.bilibili.com" | "space.bilibili.com" | "m.bilibili.com" => {
+            if let Some(capture) = BILIBILI_MID.captures(url.path()) {
+                let mid = &capture[1];
+                json!({"platform":"BILIBILI","kind":"USER","uri":format!("https://space.bilibili.com/{mid}/video"),"id":mid})
+            } else if let Some(capture) = BVID.captures(url.path()) {
+                json!({"platform":"BILIBILI","uri":raw,"id":capture[1].to_owned()})
+            } else {
+                json!({"error":"请提供哔哩哔哩视频或个人空间链接"})
+            }
+        }
         _ => json!({"error":"暂不支持该平台"}),
     }
 }

@@ -1,81 +1,65 @@
 # 视频解析 · Video Parser
 
-使用 **Rust 解析核心 + Kotlin / Miuix Compose 界面** 的轻量 Android 应用，支持抖音、哔哩哔哩和 X（Twitter）单条公开视频，以及抖音、X、Pixiv 图文和 Pixiv 小说的解析与本地保存。
+0.14.48 统一账号、清晰度和保存相关文案；合并主页与作者详情的平台解析分派；同一抖音作品的分享参数不再造成重复解析，静态图集跳过实况探测任务。
+
+使用 **Rust 解析核心 + Kotlin / NexioUI / SoftGlass 界面**，支持抖音、哔哩哔哩、X 视频，抖音 / X / Pixiv 图片与实况、Pixiv 小说及抖音 / 哔哩哔哩作者主页的公开作品解析与保存。
 
 [编译指南](docs/BUILDING.md) · [使用说明](docs/USAGE.md) · [架构说明](docs/ARCHITECTURE.md) · [隐私说明](docs/PRIVACY.md) · [更新记录](CHANGELOG.md) · [下载页面](https://github.com/ruijitian/video-parser-android/releases)
 
-<p align="center"><img src="design/icon-preview.png" width="112" alt="视频解析应用图标"></p>
+<p align="center"><img src="design/icon-preview.png" width="112" alt="用户提供的应用图标"></p>
 
-## 功能
+## 功能与界面
 
-- 从分享文案提取抖音、B 站、X / Twitter 帖子链接，支持 Android 分享入口；抖音、B 站支持平台短链接。
-- 预览标题、作者和封面，选择平台实际返回的清晰度。
-- 抖音优先选择公开的无水印视频地址、图文原图地址；支持逐张或整组保存。实况图片保存为内嵌动态视频的 JPG，封面可单独保存；批量保存每张实况为单个 JPG。相册的实况识别能力因设备而异。
-- B 站支持官方网页账号密码登录，按账号权限获取 DASH 音视频并合并为 MP4。
-- X 支持公开视频的实际 MP4 清晰度选择、封面及公开图文原图保存；混合帖子可分别保存图片和视频。官方公开嵌入接口优先，必要时使用 FxTwitter 公开元数据接口回退（只发送帖子编号，不发送登录 Cookie）。
-- Pixiv 支持单篇插画原图和多页图片、小说部分正文预览与 UTF-8 TXT 保存。登录会话在用户确认后使用 Android Keystore 加密保存；点击“我已登录，继续”并成功保存会话后关闭登录页，顶部账号卡片统一显示状态并可在哔哩哔哩 / Pixiv 间滑块切换。受登录、年龄或作品权限限制的内容需在 Pixiv 官方页面完成相应验证；不绕过付费或访问限制。
-- 保存进度和本机保存记录；视频保存至系统媒体库，图片保存至 `Pictures/VideoParser`。
-- Miuix 扁平界面、圆形应用内图标，自动跟随系统深色模式。
-- Release 默认只打包 ARM64，启用 R8、资源裁剪和原生库压缩。
+- **解析**：粘贴分享链接或通过系统分享入口导入；查看封面、标题及实际可用清晰度，视频保存到媒体库，图文可逐张或整组保存。
+- **作者主页**：抖音和哔哩哔哩后台自动读取公开作品，双列封面在图片底部渐变显示标题与类型，左侧显示主页信息，勾选后通过顶部按钮批量保存。仅网格滚动；点击封面在主页查看详情并选择清晰度。
+- **已保存**：查看本机保存记录，可单条移除或一键全部删除记录；已下载文件保留。
+- **账号**：抖音、Pixiv、哔哩哔哩共用平台选择及登录/退出操作；密码在官方 WebView 输入，应用不读取密码。哔哩哔哩和 Pixiv 会话由 Android Keystore 加密保存。
+- **实况与图文**：优先选择公开无水印地址和图文原图。实况保存为内嵌视频的 JPG；相册是否识别实况取决于设备。Pixiv 小说只预览部分正文，可保存完整 UTF-8 TXT。
+- **实际组件**：NexioUI 的 CollapsibleTopAppBar、ProgressiveBlurTopBar、BottomBar、Card、Button、TextField、Checkbox、OptionDropdownMenu、OverlayDialog 与玻璃 IconButton；材质由 SoftGlass 提供。Foundation 负责布局、滚动和图片承载。深浅主题自动跟随系统，图片图标保留。
 
 ## 安装与使用
 
-系统要求：**Android 8.0 / API 26 及以上**。默认 APK 适用于 ARM64 手机；其他架构需要单独编译。
+Android **8.0 / API 26+**；默认发行包仅含 ARM64。Android 26–32 使用组件库自身的材质降级路径，玻璃效果随系统能力不同。
 
-1. 在 [Releases](https://github.com/ruijitian/video-parser-android/releases) 下载 APK，并核对该版本附件中的 SHA-256。
-2. 粘贴分享文案或链接，点击解析；也可以从平台应用分享文本到本应用。
-3. 查看封面和实际清晰度，选择需要的档位后保存；图文可逐张或整组保存。
-4. B 站需要更高清晰度时，或 Pixiv 作品要求登录 / 年龄确认时，在应用中打开对应平台的官方登录页面，完成后重新解析。
+1. 从 Releases 下载 APK 并核对附件 SHA-256。
+2. 在“解析”页输入分享文案，点击“解析”。
+3. 单条作品选择实际清晰度后保存；作者主页进入双列列表，选中作品后保存。
+4. 需要账号权限时切到“账号”，选择对应平台并在官方页面完成登录/验证。
 
-**不会为每条作品固定生成 720P / 1080P / 2K / 4K 选项。** 显示哪些档位取决于平台响应、实际视频宽高和账号权限；相同分辨率的不同码率会合并展示。详见 [使用说明与常见问题](docs/USAGE.md)。
+不会固定生成 720P / 1080P / 2K / 4K 档位；选项取决于平台实际返回的视频宽高和账号权限。相同分辨率的码率合并展示，不以虚构档位放大视频。
 
 ## 快速编译
 
-当前自动构建链支持 **Windows x64 + PowerShell 7**。需要 JDK 21、Android SDK 35、NDK r30、Rust 1.100.1；Gradle Wrapper 固定为 9.5.1。Linux / macOS 构建脚本尚未适配。
+当前构建链支持 **Windows x64 + PowerShell 7**。需要 JDK 21、Android Platform 37.2 / Build Tools 37.0.0、NDK r30、Rust 1.100.1；Wrapper 9.9.3、AGP 9.5.3、Compose 插件 2.5.0。AGP 使用内置 Kotlin，不重复应用 kotlin.android 插件。UI 依赖通过限定组名的 JitPack 仓库获取。
 
 ```powershell
 git clone https://github.com/ruijitian/video-parser-android.git
 Set-Location video-parser-android
-# 先按 docs/BUILDING.md 安装工具并设置 JAVA_HOME / ANDROID_HOME / ANDROID_NDK_HOME
+# 先按 docs/BUILDING.md 安装工具、配置环境
 rustup toolchain install 1.100.1 --profile minimal
 rustup target add --toolchain 1.100.1 aarch64-linux-android
 .\gradlew.bat :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease --console=plain
 ```
 
-产物：`app/build/outputs/apk/release/app-release.apk`。首次构建需要联网下载 Gradle、Maven 和 Cargo 依赖。完整环境安装、ABI 选择、签名、测试及常见报错见 [编译指南](docs/BUILDING.md)。
+产物：`app/build/outputs/apk/release/app-release.apk`。Release 启用 R8、资源裁剪及原生库压缩。正式交付另存到独立日期目录；不把缓存或构建目录当正式源码。首次编译需要联网下载 Gradle、Maven/JitPack 与 Cargo 依赖。
 
-未配置发布签名时，Release 使用本机自动生成的 Android 调试签名，便于本地测试；不同电脑生成的签名通常不同。公开长期发行应配置自己的签名，私钥不提交仓库。
+未配置签名环境变量时 Release 使用本机 Android 调试证书；不同电脑证书通常不同。长期发行应配置自己的签名，不提交私钥。
 
-## 实现与体积
+## 实现与限制
 
-| 部分 | 实现 |
-| --- | --- |
-| 链接与媒体 URL 校验、平台 JSON / H5 解析 | Rust |
-| 原图选择、清晰度合并、MP4 元数据扫描 | Rust |
-| Miuix 界面、官方 WebView 登录 | Kotlin / Compose |
-| HTTP、下载、媒体库、DASH 合成 | Kotlin / Android / OkHttp |
+版本 **0.14.48 / versionCode 91**；Rust 桥接协议 **0.14.1**。Rust 负责链接、平台 JSON/H5 解析、原图与画质归并、MP4 元数据及实况文件构造；Kotlin 负责界面、HTTP、WebView、下载、DASH 合成、媒体库和历史。不是全 Rust APK。
 
-本项目并非全部使用 Rust。当前应用版本为 **0.13.13 / versionCode 42**，Rust 桥接协议版本为 **0.13.13**。当前版本已完成测试；Release 页面提供 ARM64 APK、SHA-256 和版本测试摘要。默认构建体积会受 ABI、签名和工具环境影响。Pixiv 适配没有新增依赖库。性能优化主要来自减少重复请求、限制扫描、复用缓冲及进度节流，未承诺网络速度倍数。
+主页与作者详情共用平台解析分派。抖音成功结果采用最多 32 项、60 秒有效期的内存缓存，按作品编号及内容类型复用；失败不缓存。静态图集跳过实况探测任务。下载在应用进程中执行，系统结束进程可能中断。X 优先访问公开官方嵌入接口，必要时将帖子编号发送至 FxTwitter 获取公开元数据，不发送账号 Cookie，见隐私说明。
 
-## 使用范围与限制
+仅保存用户有权保存的公开内容；私密、付费解锁、DRM、直播和访问控制绕过不支持。无水印表示选择公开的无水印流或原图，不清除创作者已嵌入画面的标识。
 
-仅支持用户有权保存的单条公开视频和公开图文，不支持付费解锁、DRM、直播、合集批量或访问控制绕过。平台可随时调整接口、页面和限流策略，解析不保证永久有效。无水印指选择平台公开提供的无水印流或原图，不会清除创作者已嵌入画面中的标识。
+## 许可与参考
 
-下载在应用进程内运行；系统结束应用后可能中断。登录密码只在相应平台官方页面输入；B 站和 Pixiv 会话均使用 Android Keystore 保护，不设自建解析后端。详见 [隐私与数据说明](docs/PRIVACY.md)。
+原创代码和文档采用 [MIT](LICENSE)；依赖和用户图标素材保留各自权利，根 MIT 不重新许可第三方插画。见 [NOTICE](LICENSES/NOTICE.md) 和 [图标说明](design/README.md)。
 
-## 参与开发
+- [Pexiov](https://github.com/Rinrroy/Pexiov)：页面组织与视觉参考，采用相同 NexioUI / SoftGlass 组件，按本应用解析下载功能独立组合；不复制 Pexiov 应用源码，不将其 AGPL 源码重新标为 MIT。
+- [NexioUI](https://github.com/HaoZai000/NexioUI) / [SoftGlass](https://github.com/HaoZai000/SoftGlass)：实际 UI 和材质依赖，Apache-2.0；上游声明随仓库和 APK 保留。
+- [douyin_parse](https://github.com/DLWangSan/douyin_parse)、[bilibilidownloadtool](https://github.com/NANblogink/bilibilidownloadtool)：公开解析流程参考，没有把它们作为运行时服务。
+- [FxEmbed / FxTwitter](https://github.com/FxEmbed/FxEmbed)：X 公开元数据回退服务。
 
-提交问题请先阅读 [贡献说明](CONTRIBUTING.md)，附版本、系统、复现步骤和脱敏日志。不要提交密码、Cookie、令牌或私钥。安全问题请参阅 [安全说明](SECURITY.md)。
-
-## 许可与致谢
-
-本项目原创代码和文档采用 [MIT License](LICENSE)。依赖、Gradle Wrapper 及图标素材各自保留原有许可；**根 MIT 许可不授予图标原画或影视角色的再许可权**，公开再发行建议替换为自有授权图标。详见 [许可与来源说明](LICENSES/NOTICE.md) 及 [图标说明](design/README.md)。
-
-感谢以下项目提供的界面组件或公开实现思路：
-
-- [compose-miuix-ui/miuix](https://github.com/compose-miuix-ui/miuix)：Miuix Compose UI。
-- [DLWangSan/douyin_parse](https://github.com/DLWangSan/douyin_parse)：抖音公开分享解析流程参考。
-- [NANblogink/bilibilidownloadtool](https://github.com/NANblogink/bilibilidownloadtool)：B 站视频下载流程参考。
-- [FxEmbed / FxTwitter](https://github.com/FxEmbed/FxEmbed)：X 公开帖子元数据回退服务；接口说明见 [FxEmbed API](https://docs.fxembed.com/api/introduction)。
-
-本应用的平台解析逻辑独立实现，没有把以上两个解析项目作为运行时服务，也未复制其解析或签名源码。上游声明与依赖许可列于 NOTICE；媒体内容的权利归原权利人。
+贡献及问题反馈见 [CONTRIBUTING](CONTRIBUTING.md) 与 [SECURITY](SECURITY.md)。本轮构建验证记录位于交付目录；未进行真机视觉及交互验收，不能把编译通过等同于逐像素复刻 Pexiov。

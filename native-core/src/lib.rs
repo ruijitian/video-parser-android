@@ -1,5 +1,6 @@
 mod bilibili;
 mod douyin;
+mod douyin_profile;
 mod links;
 mod model;
 mod motion_photo;
@@ -30,6 +31,7 @@ pub fn transform(operation: &str, input: &str, context: &str) -> Option<String> 
         "item" => model::encode(douyin::extract_item(input)?),
         "images" => model::encode(douyin::images(&serde_json::from_str::<Value>(input).ok()?)),
         "douyin" => model::encode(douyin::extract(input, &parsed_context())?),
+        "douyinProfile" => douyin_profile::parse(input, context),
         "merge" => douyin::merged_json(input),
         "ratios" => model::encode(douyin::probe_ratios(input, context)),
         "biliView" => bilibili::view(input),

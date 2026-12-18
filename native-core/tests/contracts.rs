@@ -24,6 +24,24 @@ fn parses_shared_links_and_rejects_impostor_hosts() {
 }
 
 #[test]
+fn recognizes_bilibili_space_links_as_video_profiles() {
+    for raw in [
+        "https://space.bilibili.com/3537107247172282",
+        "https://space.bilibili.com/3537107247172282/video?spm_id_from=333.1007",
+        "https://m.bilibili.com/space/3537107247172282?plat_id=1&share_from=space",
+    ] {
+        let parsed = call("link", raw, Value::Null);
+        assert_eq!(parsed["platform"], "BILIBILI");
+        assert_eq!(parsed["kind"], "USER");
+        assert_eq!(parsed["id"], "3537107247172282");
+        assert_eq!(
+            parsed["uri"],
+            "https://space.bilibili.com/3537107247172282/video"
+        );
+    }
+}
+
+#[test]
 fn parses_douyin_slides_share_routes_as_media_links() {
     let parsed = call(
         "link",

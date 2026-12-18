@@ -32,6 +32,13 @@ internal object BilibiliCookies {
         if (found["SESSDATA"].isNullOrBlank()) return null
         return names.mapNotNull { name -> found[name]?.let { "$name=$it" } }.joinToString("; ")
     }
+
+    fun webViewSetCookieHeaders(raw: String?): List<String> {
+        val sanitized = sanitize(raw ?: return emptyList()) ?: return emptyList()
+        return sanitized.split("; ").map { cookie ->
+            "$cookie; Domain=bilibili.com; Path=/; Secure; HttpOnly"
+        }
+    }
 }
 
 internal class BilibiliSessionStore(context: Context) {

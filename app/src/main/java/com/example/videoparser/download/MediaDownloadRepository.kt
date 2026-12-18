@@ -49,34 +49,39 @@ class MediaDownloadRepository(private val context: Context, private val client: 
     }
 
     suspend fun downloadImage(image: MediaImage, displayName: String, onProgress: (Long, Long) -> Unit = { _, _ -> }): Result<Uri> = withContext(Dispatchers.IO) {
-        val temp = File.createTempFile("image-", ".img", context.cacheDir)
+        var temp: File? = null
         val job = currentCoroutineContext()[Job]
         try {
-
-            val mime = downloadImageToTemp(image, temp, job, onProgress)
-            require(temp.length() > 0) { "图片内容为空" }
+            val imageTemp = File.createTempFile("image-", ".img", context.cacheDir)
+            temp = imageTemp
+            val mime = downloadImageToTemp(image, imageTemp, job, onProgress)
+            require(imageTemp.length() > 0) { "图片内容为空" }
             val safeName = safeMediaName(displayName, "image")
             val extension = when (mime) { "image/png" -> "png"; "image/webp" -> "webp"; "image/avif" -> "avif"; else -> "jpg" }
             val values = mediaValues("$safeName.$extension", mime, "Pictures/VideoParser")
             Result.success(publishMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values, job) { output ->
-                temp.inputStream().buffered(COPY_BUFFER_BYTES).use {
-                    copyDownload(it, output, temp.length(), MAX_IMAGE_BYTES, { _, _ -> }, { job?.ensureActive() })
+                imageTemp.inputStream().buffered(COPY_BUFFER_BYTES).use {
+                    copyDownload(it, output, imageTemp.length(), MAX_IMAGE_BYTES, { _, _ -> }, { job?.ensureActive() })
                 }
             })
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             Result.failure(error)
-        } finally { temp.delete() }
+        } finally { temp?.delete() }
     }
 
     suspend fun download(variant: MediaVariant, displayName: String, platform: VideoPlatform, onProgress: (Long, Long) -> Unit = { _, _ -> }): Result<Uri> = withContext(Dispatchers.IO) {
-        val videoTemp = File.createTempFile("video-", ".mp4", context.cacheDir)
-        val audioTemp = variant.audioUrl?.let { File.createTempFile("audio-", ".m4a", context.cacheDir) }
-        val muxedTemp = audioTemp?.let { File.createTempFile("muxed-", ".mp4", context.cacheDir) }
+        val temps = mutableListOf<File>()
         val job = currentCoroutineContext()[Job]
         try {
-
+            val videoTemp = File.createTempFile("video-", ".mp4", context.cacheDir).also { temps.add(it) }
+            val audioTemp = variant.audioUrl?.let {
+                File.createTempFile("audio-", ".m4a", context.cacheDir).also { temps.add(it) }
+            }
+            val muxedTemp = audioTemp?.let {
+                File.createTempFile("muxed-", ".mp4", context.cacheDir).also { temps.add(it) }
+            }
             val outputTemp = downloadVideoToTemp(variant, platform, videoTemp, audioTemp, muxedTemp, job, onProgress)
             val safeName = safeMediaName(displayName, "video")
             val values = mediaValues("$safeName.mp4", "video/mp4", "Movies/VideoParser")
@@ -90,9 +95,7 @@ class MediaDownloadRepository(private val context: Context, private val client: 
         } catch (error: Exception) {
             Result.failure(error)
         } finally {
-            videoTemp.delete()
-            audioTemp?.delete()
-            muxedTemp?.delete()
+            temps.forEach { it.delete() }
         }
     }
 
@@ -100,14 +103,19 @@ class MediaDownloadRepository(private val context: Context, private val client: 
         image: MediaImage, variant: MediaVariant, displayName: String, platform: VideoPlatform,
         onProgress: (Long, Long) -> Unit = { _, _ -> }
     ): Result<Uri> = withContext(Dispatchers.IO) {
-        val cover = File.createTempFile("motion-cover-", ".img", context.cacheDir)
-        val jpeg = File.createTempFile("motion-jpeg-", ".jpg", context.cacheDir)
-        val video = File.createTempFile("motion-video-", ".mp4", context.cacheDir)
-        val audio = variant.audioUrl?.let { File.createTempFile("motion-audio-", ".m4a", context.cacheDir) }
-        val muxed = audio?.let { File.createTempFile("motion-muxed-", ".mp4", context.cacheDir) }
+        val temps = mutableListOf<File>()
         val job = currentCoroutineContext()[Job]
         try {
-            downloadImageToTemp(image, cover, job) { _, _ -> }
+            val cover = File.createTempFile("motion-cover-", ".img", context.cacheDir).also { temps.add(it) }
+            val jpeg = File.createTempFile("motion-jpeg-", ".jpg", context.cacheDir).also { temps.add(it) }
+            val video = File.createTempFile("motion-video-", ".mp4", context.cacheDir).also { temps.add(it) }
+            val audio = variant.audioUrl?.let {
+                File.createTempFile("motion-audio-", ".m4a", context.cacheDir).also { temps.add(it) }
+            }
+            val muxed = audio?.let {
+                File.createTempFile("motion-muxed-", ".mp4", context.cacheDir).also { temps.add(it) }
+            }
+            downloadImageToTemp(image, cover, job, onProgress)
             job?.ensureActive()
             // Re-encode the primary image so WebP/AVIF sources become a real JPEG,
             // without carrying stale XMP/EXIF offsets from an upstream container.
@@ -140,7 +148,7 @@ class MediaDownloadRepository(private val context: Context, private val client: 
         } catch (error: Exception) {
             Result.failure(error)
         } finally {
-            cover.delete(); jpeg.delete(); video.delete(); audio?.delete(); muxed?.delete()
+            temps.forEach { it.delete() }
         }
     }
 
@@ -192,20 +200,7 @@ class MediaDownloadRepository(private val context: Context, private val client: 
     }
 
     private fun downloadImageToTemp(image: MediaImage, temp: File, job: Job?, onProgress: (Long, Long) -> Unit): String {
-        return firstSuccessfulCandidate((listOf(image.url) + image.fallbackUrls).distinct()) { candidate ->
-            safeClient.executeMediaRequest(candidate, "图片地址", ::checkedImageUri, ::imageRequest, { job?.ensureActive() }).use { r ->
-                check(r.isSuccessful) { "图片请求失败：HTTP ${r.code}" }
-                val body = r.body ?: error("图片内容为空")
-                val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }?.lowercase() ?: "image/jpeg"
-                require(mime in ALLOWED_IMAGE_TYPES) { "响应不是受支持的图片格式" }
-                val length = body.contentLength()
-                require(length <= MAX_IMAGE_BYTES) { "图片超过 30 MiB 限制" }
-                body.byteStream().use { input -> temp.outputStream().buffered(COPY_BUFFER_BYTES).use { output ->
-                    copyDownload(input, output, length, MAX_IMAGE_BYTES, onProgress, { job?.ensureActive() })
-                } }
-                mime
-            }
-        }
+        return downloadImageToFile(image, temp, safeClient, { job?.ensureActive() }, onProgress)
     }
 
     private fun downloadCandidateToTemp(
@@ -245,18 +240,6 @@ class MediaDownloadRepository(private val context: Context, private val client: 
             .header("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
             .build()
     }
-
-    private fun imageRequest(uri: URI): Request = Request.Builder().url(uri.toString())
-        .header("Referer", when (uri.host) {
-            "pbs.twimg.com" -> "https://x.com/"
-            "i.pximg.net" -> "https://www.pixiv.net/"
-            else -> "https://www.douyin.com/"
-        })
-        .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
-        .build()
-
-    private fun checkedImageUri(raw: String): URI =
-        URI(requireNotNull(RustCore.url(raw, "image")) { "图片地址不在安全平台允许列表中" })
 
     private fun checkedStreamUri(raw: String): URI =
         URI(requireNotNull(RustCore.url(raw, "stream")) { "下载地址不在安全平台允许列表中" })

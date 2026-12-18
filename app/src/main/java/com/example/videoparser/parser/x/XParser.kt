@@ -10,6 +10,7 @@ import com.example.videoparser.model.VideoPlatform
 import com.example.videoparser.parser.VideoParser
 import com.example.videoparser.parser.readParserText
 import com.example.videoparser.parser.isRetryableHttpStatus
+import com.example.videoparser.parser.PayloadTooLargeException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -40,6 +41,7 @@ class XParser(client: OkHttpClient) : VideoParser {
         for ((index, url) in urls.withIndex()) {
             when (val result = request(url, id, retryMissing = index == 1)) {
                 is ParseResult.Success -> return@withContext result
+                is ParseResult.Profile -> return@withContext ParseResult.Failure(ParseFailure.MALFORMED)
                 is ParseResult.Failure -> {
                     failure = result.reason
                     if (failure == ParseFailure.LOGIN_REQUIRED) return@withContext result
@@ -81,6 +83,8 @@ class XParser(client: OkHttpClient) : VideoParser {
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: PayloadTooLargeException) {
+                return ParseResult.Failure(ParseFailure.MALFORMED)
             } catch (_: IOException) {
                 failure = ParseFailure.NETWORK
                 // Bounded retry happens inside this parse; the user need not submit again.

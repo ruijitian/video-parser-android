@@ -10,6 +10,7 @@ import com.example.videoparser.model.VideoPlatform
 import com.example.videoparser.parser.VideoParser
 import com.example.videoparser.parser.readParserText
 import com.example.videoparser.parser.isRetryableHttpStatus
+import com.example.videoparser.parser.PayloadTooLargeException
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
@@ -145,6 +146,8 @@ class PixivParser(client: OkHttpClient) : VideoParser {
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: PayloadTooLargeException) {
+                return RequestResult.Error(ParseFailure.MALFORMED)
             } catch (_: IOException) {
                 if (attempt + 1 == MAX_ATTEMPTS) return RequestResult.Error(ParseFailure.NETWORK)
                 delay(RETRY_DELAY_MS)

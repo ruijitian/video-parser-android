@@ -31,6 +31,18 @@ class HttpPayloadTest {
         }
     }
 
+    @Test fun identifiesOversizedBodiesAsIoButNonTransientFailures() {
+        val error = try {
+            ByteArray(5 * 1024 * 1024 + 1).toResponseBody().readParserText()
+            error("expected oversized payload rejection")
+        } catch (expected: PayloadTooLargeException) {
+            expected
+        }
+
+        assertEquals("页面内容超过 5 MiB 限制", error.message)
+        assertTrue(IOException::class.java.isAssignableFrom(error::class.java))
+    }
+
     private fun unknownLength(content: String): ResponseBody = object : ResponseBody() {
         private val buffer = Buffer().writeUtf8(content)
         override fun contentType() = null

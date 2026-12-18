@@ -8,6 +8,7 @@ import com.example.videoparser.model.*
 import com.example.videoparser.parser.VideoParser
 import com.example.videoparser.parser.readParserText
 import com.example.videoparser.parser.isRetryableHttpStatus
+import com.example.videoparser.parser.PayloadTooLargeException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -22,7 +23,15 @@ class BilibiliParser(private val client: OkHttpClient, private val cookieHeader:
 
     override suspend fun parse(link: VideoLink): ParseResult = withContext(Dispatchers.IO) {
         try {
-            val bvid = link.id ?: resolveBvid(link.uri) ?: return@withContext failure(ParseFailure.INVALID_LINK)
+            val resolved = if (link.kind == "USER" || link.id != null) link else resolveLink(link.uri)
+                ?: return@withContext failure(ParseFailure.INVALID_LINK)
+            if (resolved.kind == "USER") {
+                val mid = resolved.id?.takeIf { it.matches(Regex("[0-9]{1,20}")) }
+                    ?: return@withContext failure(ParseFailure.INVALID_LINK)
+                return@withContext ParseResult.Profile(VideoPlatform.BILIBILI, mid)
+            }
+            val bvid = resolved.id?.takeIf { it.matches(Regex("BV[0-9A-Za-z]{10,}")) }
+                ?: return@withContext failure(ParseFailure.INVALID_LINK)
             val view = request("https://api.bilibili.com/x/web-interface/view?bvid=$bvid", "biliView", BiliView::class.java)
                 ?: return@withContext failure(ParseFailure.NETWORK)
             view.error?.let { return@withContext failure(ParseFailure.valueOf(it)) }
@@ -58,9 +67,13 @@ class BilibiliParser(private val client: OkHttpClient, private val cookieHeader:
                 client.newCall(request).execute().use { response ->
                     if (!isRetryableHttpStatus(response.code)) {
                         if (!response.isSuccessful) return null
-                        response.body?.readParserText()?.let { RustCore.decode(operation, it, type, context) }?.let { return it }
+                        return response.body?.readParserText()?.let {
+                            RustCore.decode(operation, it, type, context)
+                        }
                     }
                 }
+            } catch (_: PayloadTooLargeException) {
+                return null
             } catch (_: IOException) { /* Retry transient transport failures. */ }
             if (attempt + 1 < MAX_REQUEST_ATTEMPTS) delay(RETRY_DELAY_MS * (attempt + 1))
         }
@@ -70,11 +83,11 @@ class BilibiliParser(private val client: OkHttpClient, private val cookieHeader:
     private fun playUrl(bvid: String, cid: Long, quality: Int): String =
         "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=$quality&fnval=4048&fourk=1"
 
-    private suspend fun resolveBvid(start: URI): String? {
+    private suspend fun resolveLink(start: URI): VideoLink? {
         var uri = start
         repeat(6) {
             val link = VideoLink.parse(uri.toString()).getOrNull()?.takeIf { it.platform == VideoPlatform.BILIBILI } ?: return null
-            link.id?.let { return it }
+            if (link.kind == "USER" || link.id != null) return link
             val request = Request.Builder().url(uri.toString()).header("User-Agent", USER_AGENT).build()
             var location: String? = null
             for (attempt in 0 until MAX_REQUEST_ATTEMPTS) {
@@ -91,7 +104,7 @@ class BilibiliParser(private val client: OkHttpClient, private val cookieHeader:
             }
             uri = uri.resolve(location ?: return null)
         }
-        return null
+        return VideoLink.parse(uri.toString()).getOrNull()?.takeIf { it.platform == VideoPlatform.BILIBILI }
     }
 
     private fun failure(reason: ParseFailure) = ParseResult.Failure(reason)

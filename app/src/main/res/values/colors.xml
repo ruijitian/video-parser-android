@@ -1,4 +1,4 @@
 <resources>
-    <color name="app_canvas">#F4F6F8</color>
-    <color name="app_icon_background">#F4F6F8</color>
+    <color name="app_canvas">#F4F4F4</color>
+    <color name="app_icon_background">#F3F3F3</color>
 </resources>

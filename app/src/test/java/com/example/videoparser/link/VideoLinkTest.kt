@@ -12,6 +12,15 @@ class VideoLinkTest {
         assertEquals("BV1xx411c7mD", result.getOrThrow().id)
     }
 
+    @Test fun parsesBilibiliSpaceAsAnAuthorProfile() {
+        val result = VideoLink.parse("https://space.bilibili.com/3537107247172282/video?spm_id_from=333.1007.0.0")
+        assertTrue(result.isSuccess)
+        assertEquals(VideoPlatform.BILIBILI, result.getOrThrow().platform)
+        assertEquals("USER", result.getOrThrow().kind)
+        assertEquals("3537107247172282", result.getOrThrow().id)
+        assertEquals("/3537107247172282/video", result.getOrThrow().uri.path)
+    }
+
     @Test fun acceptsShortBilibiliShareForSafeResolution() {
         val result = VideoLink.parse("https://b23.tv/AbCdEf")
         assertTrue(result.isSuccess)

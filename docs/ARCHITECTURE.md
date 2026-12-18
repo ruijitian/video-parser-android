@@ -1,5 +1,9 @@
 # 架构说明
 
+0.14.48 统一账号、清晰度和保存相关文案；合并主页与作者详情的平台解析分派；同一抖音作品的分享参数不再造成重复解析，静态图集跳过实况探测任务。
+
+主页结果由 `videoResultContent` 挂载；图片通过 `ImageGalleryPanel` 内嵌展示，图文网格按可用宽度限制为最多三行。作者作品通过 `AuthorBatchPanel` 占据屏幕剩余高度，外层页面及顶栏不消费列表滚动，只有作者双列网格滚动。作者 `LazyGridState` 由主页按平台/作者持有，在进入详情后仍保留；列表内部不设置回到顶部按钮，详情/普通主页回到顶部操作页面滚动。作者详情使用同一 `videoResultContent` 直接渲染在主页，返回动作仅清除当前详情状态，不切换到独立 `Scaffold`。主页解析输入区与底部导航不因作者主页状态隐藏；保存记录和账号页可正常切换。`shouldShowStandaloneMediaDetails` 将多图抖音图集按图文模式展示；`MediaCollectionHeader` 在左侧显示作品标题、作者及编号，各项信息均单行省略；右侧保存按钮填满操作列，全选和取消各占一半，按钮最小高度分别为44dp和40dp，垂直及水平间距8dp。单视频和带视频的 X 混合帖仍显示原视频区域。
+
 ## 数据流
 
 ```text
@@ -13,24 +17,36 @@ Rust H5 / JSON 解析 → 结构化视频、图文或小说
            ↓
 Kotlin 有限流探测 ↔ Rust MP4 宽高扫描与清晰度合并
            ↓
-Miuix 展示结果和清晰度选项
+NexioUI 展示结果和清晰度选项
            ↓ 用户主动保存
 Kotlin 下载 / DASH 合成 / Android 媒体库 / 本地历史
 ```
 
 本应用没有自建后端，不是全 Rust APK。Android 系统和 UI 代码保留 Kotlin，计算与结构解析通过 JNI 调用 Rust。
 
+UI 通过 SoftGlassTheme → NexioTheme → Scaffold 统一注入主题和材质。底栏在解析、已保存、账号三页间切换；作者列表保持固定头部和内部滚动网格，详情在主页结果区展示并通过返回按钮回到列表。账号及清晰度菜单直接调用库的 OptionDropdownMenu；OverlayDialog 和默认 PopupHost 承载弹层，不再实现自定义箭头、坐标定位或备用折叠列表。公共 UI 组合在 NexioControls.kt：AppButton 统一文字样式和尺寸，AppTextButton 统一轻量操作，AppActionRow 复用 FlowRow 实现按内容排列和换行，连续圆角由 SoftGlass shape 提供。用户图标资源不改动。
+
+应用版本 0.14.47 / 90，Rust 协议 0.14.1。平台解析和会话逻辑保持不变；保存操作通过 runSaveAction 统一异常转结果、取消传播与 finally 状态复位。下载临时文件在 try 内创建并在 finally 中清理，作者详情直接显示保存状态与进度。NexioUI / SoftGlass 是实际运行时依赖，Pexiov 只作为页面模式参考，没有复制其应用源码。
+
 ## 目录
 
 | 目录 | 职责 |
 | --- | --- |
-| `app/src/main/java/.../MainActivity.kt` | Miuix UI、系统主题、交互和官方登录 WebView |
+| `app/src/main/java/.../NexioControls.kt` | 共用主题入口、底栏、顶栏、下拉选择、弹窗和详情页外壳 |
+| `app/src/main/java/.../MainActivity.kt` | NexioUI UI、共用卡片和菜单选项行、系统主题、三平台账号卡片与官方登录 WebView |
 | `app/src/main/java/.../parser/` | HTTP、重定向、重试、解析编排与播放流探测 |
+| `app/src/main/assets/douyin-author-feed.js` | 抖音官方作者页 Fetch / XHR 观察器，不修改原始请求 |
+| `app/src/main/assets/bilibili-author-feed.js` | B 站官方作者页列表响应观察器及自动备用分页 |
+| `app/src/main/java/.../AuthorFeedReader.kt` | 不可见抖音官方 WebView、来源受限消息桥接、自动主页滚动和分页接收 |
+| `app/src/main/java/.../BilibiliAuthorFeedReader.kt` | 不可见 B 站官方 WebView 和受限官方接口读取；首屏未返回时直连系列/空间列表，关闭重定向并过滤 Cookie，失败时回退 WebView 会话并自动分页 |
+| `app/src/main/java/.../AuthorBatchPanel.kt` | 双列封面、自动读取状态、NexioUI 作品勾选框、顶部保存操作和批量队列界面 |
+| `app/src/main/java/.../download/AuthorBatchDownload.kt` | 逐作品解析、逐媒体保存、队列进度和错误统计 |
 | `app/src/main/java/.../core/RustCore.kt` | JNI 加载、版本检查与 JSON DTO 桥接 |
 | `app/src/main/java/.../download/` | 媒体下载、进度、历史、媒体库及合成 |
 | `app/src/main/java/.../auth/` | B 站 / Pixiv 会话清洗、验证与 Keystore 加密 |
 | `native-core/src/links.rs` | 分享文本识别、平台和媒体 URL 约束 |
 | `native-core/src/douyin.rs` | H5 / JSON、原图、候选及清晰度合并 |
+| `native-core/src/douyin_profile.rs` | 作者作品摘要、媒体类型和分页字段解析 |
 | `native-core/src/bilibili.rs` | B 站 view / play / DASH 数据转换 |
 | `native-core/src/pixiv.rs` | Pixiv 插画原图筛选、小说正文格式转换与内容访问状态处理 |
 | `native-core/src/mp4.rs` | 有界 MP4 box 扫描与宽高识别 |
@@ -41,13 +57,18 @@ Kotlin 下载 / DASH 合成 / Android 媒体库 / 本地历史
 
 ## JNI 契约
 
-Rust 输出 JSON，Kotlin 通过 Gson 转换为 DTO；MP4 检查返回定长整数数组。应用与核心桥接协议版本 0.13.13；图片 DTO 的 motionVariants、motionMediaId 与 motionSourceEdge 对应各自实况视频，普通图片不触发动态探测。清晰度探测补查 default 原始流，并根据实际 MP4 尺寸标注，避免把请求档位当作返回分辨率。Motion Photo 的两个 Camera 展示时间戳设为 0，与视频首帧对齐。修改桥接契约时必须同步版本检查、DTO 和测试。
+Rust 输出 JSON，Kotlin 通过 Gson 转换为 DTO；MP4 检查返回定长整数数组。应用版本为 0.14.28，Rust 核心桥接协议保持 0.14.1；图片 DTO 的 motionVariants、motionMediaId 与 motionSourceEdge 对应各自实况视频，普通图片不触发动态探测。清晰度探测补查 default 原始流，并根据实际 MP4 尺寸标注，避免把请求档位当作返回分辨率。Motion Photo 的两个 Camera 展示时间戳设为 0，与视频首帧对齐。修改桥接契约时必须同步版本检查、DTO 和测试。
 
 R8 必须保留 JNI 类与方法名，以及反射序列化需要的 DTO 字段和构造器。相关规则位于 `app/proguard-rules.pro`。只运行 Debug 测试不能覆盖 Release 混淆风险。
 
 ## 性能与边界
 
 - 抖音成功解析缓存采用 60 秒 TTL 和最多 32 条 LRU。
+- HTTP 正文最大 5 MiB。正文超限和成功响应解码失败属于确定性结果，不会重复下载；传输错误和 408 / 425 / 429 / 5xx 仍按各解析器的有限策略重试。抖音空分享页保留其会话初始化重试。
+- 封面位图用 Android `LruCache` 按约 12 MiB 解码内存上限复用，滚动离屏后再次显示时避免重复下载与解码；作者页面和面板使用 Column weight 分配剩余高度，只有双列网格滚动，头部操作和自然换行的底部说明固定；系统安全区域由 Scaffold 统一避让。
+- 抖音多张实况图片的补充档位探测保持原图片顺序、最多两张同时运行；每个视频流内部仍使用既有有限请求与字节上限。
+- 抖音网页登录保留真实用户点击：只接受来自抖音官方主域/子域且带用户手势的新窗口请求，设置域名提示并限制主框架 HTTPS 导航；WebView 不使用脚本模拟点击。作者主页多视频状态由 PredictiveBackHandler 接收系统返回手势并随手势进度移动页面，返回单条解析页；批量下载中提示先停止任务。
+- 抖音作者主页通过 AndroidX WebKit document-start script 观察官方页面 Fetch / XHR。B 站主页先观察同一官方页面；首屏无数据时使用独立官方 API 直连，优先系列列表并回退空间列表；之后的翻页也优先直连，失败再使用 WebView 页面会话。直连仅允许 `api.bilibili.com`，关闭 CookieJar 和跨域重定向，只发送设备标识及白名单登录 Cookie；列表响应按作者 UID、页码、BVID 和封面主机验证。验证码或过期会话停止读取并提示，不保存完整网页或响应日志。用户选中作品后按平台复用解析器和下载仓库逐条刷新媒体 URL；批量状态分别统计作品与媒体文件。作者详情使用独立 Scaffold 与 backdrop，让清晰度菜单显示在当前详情层；较长图文在详情页内滚动。
 - 抖音实况图文同时保留图片并解析 `images[].video` 动态流；每张图片的 motionVariants 保留其专属视频档位和备用地址，单个播放地址也可回退提取。实况保存入口和批量保存调用 downloadMotionPhoto，将 JPEG 主图、Rust 生成的 Camera / Container XMP 与动态 MP4 流式组合为实况 JPG，写入 MediaStore.Images；先验证真实 video/ 轨道，封面使用 BitmapFactory 采样并转为 JPEG，失败或取消删除未完成媒体项与临时文件；静态封面使用单独图片入口；存在图片时不把顶层配乐当作画面下载。
 - B 站复用单次 DASH 响应的实际视频轨道，只补请求缺失档位。
 - X 先访问官方 syndication 接口，公开媒体不可用时回退 FxTwitter；每源最多两次请求、单次 12 秒、禁重定向和 Cookie，使用 no-cache 重新验证缓存；回退源短暂返回 404 / 无媒体时在本次解析内重试一次。Rust 的 `native-core/src/x.rs` 校验返回帖子编号，隔离被引用帖媒体；按每段视频分别合并同尺寸镜像，拒绝把 HLS 清单作为 MP4。图片下载使用原图，界面预览使用 medium 尺寸。
@@ -75,3 +96,13 @@ R8 必须保留 JNI 类与方法名，以及反射序列化需要的 DTO 字段�
 0.13.13 修复图文实况只展示接口标注画质：每张实况图片携带自己的媒体 ID 和来源边长，按图验证原始播放流；接口来源边长与现有最高档相同时仍验证 default，而非跳过。最终画质以 Range 读取并由 MP4 元数据检查得到的实际尺寸决定；仅生成同分辨率的不同请求档位时会按分辨率合并，不虚报 1080p/2K/4K。
 
 0.13.13 / versionCode 42 的 ARM64 Release 已完成测试：101 项 Android JVM/JNI、26 项 Rust 测试通过；Rust 格式、Clippy、Lint、APK 签名及 16 KiB 对齐检查完成。测试结果说明该版本构建和当前回归覆盖通过，不构成对平台接口、所有设备或未来版本的永久兼容承诺。
+
+
+## 图文保存与封面复用（0.14.38）
+
+MediaCoverCard 统一作者作品和多图结果的封面、渐变标题与勾选；ImageGalleryPanel 负责图文列表、单项详情与清晰度。MediaCollectionHeader / MediaCollectionGrid 复用顶部操作与双列 LazyVerticalGrid。0.14.39 曾让主页多图进入独立全高列表；0.14.40 改回主页结果区内嵌，移除多图导航状态及全屏分支，并按主页滚动容器的实际宽度限制网格高度。作者作品页仍是独立列表，嵌入作者详情的网格也有界。runImageSaveBatch 顺序保存、逐项发布历史、保留失败原因、传播取消；ImageDownload 使用逐跳域名校验、有限临时重试和有界流式写入，不向媒体域名发送登录 Cookie。
+
+
+## 玻璃采样的单向结构（0.14.39）
+
+用户提供的0.14.38原生日志显示RenderThread在libhwui computeClipAndTransformImpl重复递归512帧。AppBackdropContent集中持有录制层，内部将LocalPageBackdrop替换为只绘制主题背景的CanvasBackdrop；外部顶栏和底栏可采样页面，内嵌返回、平台菜单与清晰度控件不会再次读取包含自身的录制层。详情页采用相同结构。保留硬件加速及组件库材质，不以捕获Java异常或关闭所有玻璃效果掩盖原生崩溃。该结构检查不能代替同款手机的实际渲染测试。

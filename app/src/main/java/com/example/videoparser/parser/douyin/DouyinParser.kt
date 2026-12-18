@@ -8,9 +8,15 @@ import com.example.videoparser.model.*
 import com.example.videoparser.parser.VideoParser
 import com.example.videoparser.parser.readParserText
 import com.example.videoparser.parser.isRetryableHttpStatus
+import com.example.videoparser.parser.PayloadTooLargeException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -31,18 +37,30 @@ class DouyinParser(
     private val successfulParses = ExpiringLruCache<String, ParseResult.Success>(32, 60_000_000_000L)
 
     override suspend fun parse(link: VideoLink): ParseResult {
-        val cacheKey = link.platform.toString() + ":" + link.uri.normalize()
+        val cacheKey = successfulParseCacheKey(link)
         successfulParses[cacheKey]?.let { return it }
         val result = parseUncached(link)
         if (result is ParseResult.Success) successfulParses.put(cacheKey, result)
         return result
     }
 
+    private fun successfulParseCacheKey(link: VideoLink): String {
+        val id = link.id?.takeIf(String::isNotBlank)
+            ?: return "${link.platform}:${link.uri.normalize()}"
+        val kind = link.kind ?: if (
+            link.uri.path.contains("/note/") || link.uri.path.contains("/share/slides/") ||
+            link.uri.path.contains("/share/note/")
+        ) "NOTE" else "VIDEO"
+        return "${link.platform}:$kind:$id"
+    }
+
     private suspend fun parseUncached(link: VideoLink): ParseResult = withContext(Dispatchers.IO) {
         try {
             val session = anonymousSessionClient
             val uri = resolveVideoUri(link.uri, session) ?: return@withContext failure(ParseFailure.INVALID_LINK)
-            val id = VideoLink.parse(uri.toString()).getOrNull()?.id ?: return@withContext failure(ParseFailure.INVALID_LINK)
+            val resolved = VideoLink.parse(uri.toString()).getOrNull() ?: return@withContext failure(ParseFailure.INVALID_LINK)
+            val id = resolved.id ?: return@withContext failure(ParseFailure.INVALID_LINK)
+            if (resolved.kind == "USER") return@withContext ParseResult.Profile(VideoPlatform.DOUYIN, id)
             val isNote = uri.path.contains("/note/") || uri.path.contains("/share/slides/")
             val referer = URI(uri.scheme, uri.authority, uri.path, null, null).toString()
             val context = RustCore.json(mapOf("id" to id, "referer" to referer, "note" to isNote))
@@ -131,22 +149,30 @@ class DouyinParser(
 
     private suspend fun probeMotionImageVariants(
         images: List<MediaImage>, videoId: String, referer: String, session: OkHttpClient
-    ): List<MediaImage> = images.map { image ->
-        val mediaId = image.motionMediaId ?: return@map image
-        val existingEdge = image.motionVariants.maxOfOrNull { variant ->
-            when (variant.label.substringBefore(" · ").uppercase()) {
-                "8K" -> 4320
-                "4K" -> 2160
-                "2K" -> 1440
-                else -> variant.label.substringBefore(" · ").removeSuffix("P").toIntOrNull() ?: 0
-            }
-        } ?: 0
-        val verified = probeDouyinPlaybackVariants(
-            mediaId, image.motionSourceEdge, videoId, referer, session, USER_AGENT, existingEdge
-        )
-        if (verified.isEmpty()) image else image.copy(
-            motionVariants = merge(verified + image.motionVariants).variants
-        )
+    ): List<MediaImage> {
+        if (images.none { it.motionMediaId != null }) return images
+        return coroutineScope {
+            val probeSlots = Semaphore(2)
+            images.map { image -> async {
+                val mediaId = image.motionMediaId ?: return@async image
+                val existingEdge = image.motionVariants.maxOfOrNull { variant ->
+                    when (variant.label.substringBefore(" · ").uppercase()) {
+                        "8K" -> 4320
+                        "4K" -> 2160
+                        "2K" -> 1440
+                        else -> variant.label.substringBefore(" · ").removeSuffix("P").toIntOrNull() ?: 0
+                    }
+                } ?: 0
+                val verified = probeSlots.withPermit {
+                    probeDouyinPlaybackVariants(
+                        mediaId, image.motionSourceEdge, videoId, referer, session, USER_AGENT, existingEdge
+                    )
+                }
+                if (verified.isEmpty()) image else image.copy(
+                    motionVariants = merge(verified + image.motionVariants).variants
+                )
+            } }.awaitAll()
+        }
     }
 
     private suspend fun requestMedia(request: Request, attempts: Int, context: String, session: OkHttpClient, retryEmpty: Boolean = true): DouyinMedia? {
@@ -158,6 +184,8 @@ class DouyinParser(
                         if (!retryEmpty) return null
                     } else if (!isRetryableHttpStatus(response.code)) return null
                 }
+            } catch (_: PayloadTooLargeException) {
+                return null
             } catch (_: IOException) { /* Retry transient transport failures within one user action. */ }
             if (attempt + 1 < attempts) delay(RETRY_DELAY_MS * (attempt + 1))
         }
@@ -189,6 +217,7 @@ class DouyinParser(
         repeat(6) {
             val parsed = VideoLink.parse(uri.toString()).getOrNull()?.takeIf { it.platform == VideoPlatform.DOUYIN } ?: return null
             parsed.id?.let { id ->
+                if (parsed.kind == "USER") return parsed.uri
                 return if (uri.path.contains("/note/") || uri.path.contains("/share/slides/") || uri.host.equals("www.iesdouyin.com", true) && uri.path.startsWith("/share/video/")) uri
                 else URI("https://www.iesdouyin.com/share/video/$id/")
             }

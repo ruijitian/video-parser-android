@@ -12,3 +12,5 @@
 -keep,allowoptimization class com.example.videoparser.link.ParsedLink { <fields>; <init>(...); }
 -keep,allowoptimization class com.example.videoparser.model.MediaVariant { <fields>; <init>(...); }
 -keep,allowoptimization class com.example.videoparser.model.MediaImage { <fields>; <init>(...); }
+-keep,allowoptimization class com.example.videoparser.model.AuthorPost { <fields>; <init>(...); }
+-keep,allowoptimization class com.example.videoparser.model.AuthorPage { <fields>; <init>(...); }

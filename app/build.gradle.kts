@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -17,18 +16,20 @@ require(releaseSigning.values.all { it.isNullOrBlank() } || releaseSigning.value
 
 android {
     namespace = "com.example.videoparser"
-    compileSdk = 35
+    buildToolsVersion = "37.0.0"
+    testBuildType = "release"
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
-    kotlinOptions { jvmTarget = "21" }
+
     defaultConfig {
         applicationId = "com.example.videoparser"
         minSdk = 26
         targetSdk = 34
-        versionCode = 42
-        versionName = "0.13.13"
+        versionCode = 91
+        versionName = "0.14.48"
         ndk { abiFilters += targetAbis }
     }
     signingConfigs {
@@ -50,7 +51,7 @@ android {
         }
     }
     buildFeatures { compose = true }
-    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/rust-jni"))
+    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/rust-jni").get().asFile)
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         jniLibs.useLegacyPackaging = true
@@ -85,16 +86,18 @@ tasks.withType<Test>().configureEach {
 dependencies {
     constraints {
         // Compose UI still needs this transitively; retain the tested atomic-group version.
-        implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
+        implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     }
-    implementation(platform("androidx.compose:compose-bom:2025.05.01"))
-    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.12.1")
-    implementation("top.yukonga.miuix.kmp:miuix:0.4.9")
+    implementation("com.github.HaoZai000.NexioUI:nexioui:0.1.11")
+    implementation("com.github.HaoZai000.SoftGlass:softglass:0.1.9")
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
 }

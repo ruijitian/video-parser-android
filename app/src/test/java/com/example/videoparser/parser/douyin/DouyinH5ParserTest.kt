@@ -480,6 +480,60 @@ class DouyinH5ParserTest {
         assertEquals("the first parse should retry the initially empty page three times", 4, attempts)
     }
 
+    @Test fun reusesSuccessfulParseAcrossShareParametersAndVideoHosts() = runBlocking {
+        val id = "1234567890123456789"
+        var pageRequests = 0
+        val client = cacheTestClient(id) { pageRequests++ }
+        val parser = DouyinParser(client)
+
+        val first = parser.parse(VideoLink.parse("https://www.douyin.com/video/$id?share=one").getOrThrow())
+        val second = parser.parse(VideoLink.parse("https://www.iesdouyin.com/share/video/$id/?share=two").getOrThrow())
+
+        assertTrue(first is ParseResult.Success)
+        assertEquals(first, second)
+        assertEquals("same work should reuse the successful parse", 1, pageRequests)
+    }
+
+    @Test fun keepsNoteAndVideoCachesSeparateForTheSameId() = runBlocking {
+        val id = "1234567890123456789"
+        var pageRequests = 0
+        val parser = DouyinParser(cacheTestClient(id) { pageRequests++ })
+
+        assertTrue(parser.parse(VideoLink.parse("https://www.douyin.com/video/$id").getOrThrow()) is ParseResult.Success)
+        assertTrue(parser.parse(VideoLink.parse("https://www.douyin.com/note/$id").getOrThrow()) is ParseResult.Success)
+
+        assertEquals("note and video parsing contexts must stay separate", 2, pageRequests)
+    }
+
+    @Test fun failedParseIsNotCached() = runBlocking {
+        val id = "1234567890123456789"
+        var available = false
+        val builder = cacheTestClient(id) {}.newBuilder()
+        builder.interceptors().add(0, Interceptor { chain ->
+            if (available) chain.proceed(chain.request()) else response(chain.request(), 404, "")
+        })
+        val client = builder.build()
+        val parser = DouyinParser(client)
+        val link = VideoLink.parse("https://www.douyin.com/video/$id").getOrThrow()
+
+        assertTrue(parser.parse(link) is ParseResult.Failure)
+        available = true
+        assertTrue(parser.parse(link) is ParseResult.Success)
+    }
+
+    private fun cacheTestClient(id: String, onPage: () -> Unit): OkHttpClient =
+        OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.host == "api.amemv.com") response(chain.request(), 404, "")
+            else {
+                onPage()
+                val media = if (chain.request().url.encodedPath.contains("/note/"))
+                    """"image_post_info":{"images":[{"url_list":["https://p3.douyinpic.com/cache.jpg"]}]}"""
+                else """"video":{"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/play/?video_id=$id&ratio=720p&line=0"]}}"""
+                response(chain.request(), 200,
+                    """<script>{"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"缓存测试",$media}]}}</script>""")
+            }
+        }.build()
+
     private fun response(request: okhttp3.Request, code: Int, body: String) = Response.Builder()
         .request(request)
         .protocol(Protocol.HTTP_1_1)
