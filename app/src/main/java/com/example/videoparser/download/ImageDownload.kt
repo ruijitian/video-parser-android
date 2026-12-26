@@ -29,7 +29,7 @@ internal fun downloadImageToFile(
         check(response.isSuccessful) { "图片请求失败：HTTP ${response.code}" }
         val body = response.body ?: error("图片内容为空")
         val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }?.lowercase() ?: "image/jpeg"
-        require(mime in setOf("image/jpeg", "image/png", "image/webp", "image/avif")) { "响应不是受支持的图片格式" }
+        require(mime in setOf("image/jpeg", "image/png", "image/webp", "image/avif", "image/gif")) { "响应不是受支持的图片格式" }
         val length = body.contentLength()
         require(length <= MAX_IMAGE_BYTES) { "图片超过 30 MiB 限制" }
         onProgress(0, length)
@@ -37,7 +37,12 @@ internal fun downloadImageToFile(
             copyDownload(input, output, length, MAX_IMAGE_BYTES, onProgress, ensureActive)
         } }
         if (temp.length() == 0L) throw IOException("图片内容为空")
-        mime
+        val gifHeader = temp.inputStream().use { input ->
+            val head = ByteArray(6)
+            input.read(head) == 6 && head.toString(Charsets.US_ASCII) in setOf("GIF87a", "GIF89a")
+        }
+        require(mime != "image/gif" || gifHeader) { "GIF 文件头无效" }
+        if (gifHeader) "image/gif" else mime
     }
     }
 }

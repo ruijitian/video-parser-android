@@ -9,7 +9,9 @@ data class MediaVariant(
     val audioUrl: String? = null,
     val refererUrl: String? = null,
     val fallbackVideoUrls: List<String> = emptyList(),
-    val fallbackAudioUrls: List<String> = emptyList()
+    val fallbackAudioUrls: List<String> = emptyList(),
+    val segments: List<List<String>>? = null,
+    val animatedGif: Boolean = false
 )
 data class MediaImage(
     val id: String,

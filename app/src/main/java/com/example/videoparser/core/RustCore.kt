@@ -9,10 +9,11 @@ internal object RustCore {
     private val gson = Gson()
     init {
         System.loadLibrary("videoparser_core")
-        check(transform("version", "", "") == "0.14.1") { "解析核心版本不匹配" }
+        check(transform("version", "", "") == "0.14.3") { "解析核心版本不匹配" }
     }
     external fun transform(operation: String, input: String, context: String): String?
     external fun inspectMp4(bytes: ByteArray, start: Long): LongArray
+    external fun encodeGif(path: String, width: Int, height: Int, frames: Int, durationCs: Int, pixels: java.util.function.IntFunction<IntArray>)
     fun url(input: String, policy: String): String? = transform("url", input, policy)
     fun json(value: Any): String = gson.toJson(value)
     fun <T> decode(operation: String, input: String, type: Class<T>, context: String = ""): T? =

@@ -2,6 +2,7 @@ package com.example.videoparser
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
@@ -10,6 +11,12 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalView
+import android.graphics.drawable.ColorDrawable
+import android.view.WindowManager
 import com.haooz.nexioui.bottombar.BottomBar
 import com.haooz.nexioui.bottombar.BottomBarItem
 import com.haooz.nexioui.dropdown.DropdownEntry
@@ -36,11 +43,14 @@ import com.haooz.softglass.backdrop.backdrops.rememberCanvasBackdrop
 import com.haooz.softglass.backdrop.backdrops.LayerBackdrop
 import androidx.compose.foundation.background
 import com.haooz.nexioui.overlaydialog.OverlayDialog
+import com.haooz.nexioui.overlaydialog.DialogDefaults
+import com.haooz.nexioui.card.CardDefaults
 import com.haooz.nexioui.progressiveblurtopbar.ProgressiveBlurTopBar
 import com.haooz.nexioui.topappbar.CollapsibleTopAppBar
 import com.haooz.nexioui.topappbar.SharedScrollBehavior
 import com.haooz.nexioui.topbarmaterial.rememberTopBarMaterialState
 import com.haooz.softglass.backdrop.GlassBackdrop
+import com.haooz.softglass.shape.ContinuousRoundedRectangle
 
 internal val LocalPageBackdrop = staticCompositionLocalOf<GlassBackdrop> {
     error("A page backdrop must be provided by the app shell")
@@ -112,14 +122,12 @@ internal fun AppTextField(value: String, onValueChange: (String) -> Unit, label:
     )
 }
 
-/** Keep actions content-sized and wrap them instead of stretching or squeezing labels. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Align dialog actions in one row; callers can give them equal weight. */
 @Composable
-internal fun AppActionRow(content: @Composable FlowRowScope.() -> Unit) {
-    FlowRow(
+internal fun AppActionRow(content: @Composable RowScope.() -> Unit) {
+    Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
         content = content
     )
 }
@@ -167,13 +175,53 @@ internal fun AppDialog(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     dismissible: Boolean = true,
+    useGlassBackdrop: Boolean = true,
+    useNativeTouchWindow: Boolean = false,
     content: @Composable () -> Unit
 ) {
+    if (useNativeTouchWindow) {
+        Dialog(
+            onDismissRequest = { if (dismissible) onDismissRequest() },
+            properties = DialogProperties(
+                dismissOnBackPress = dismissible,
+                dismissOnClickOutside = dismissible,
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = true
+            )
+        ) {
+            val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+            val dimAmount = DialogDefaults.windowDimmingColor().alpha
+            SideEffect {
+                dialogWindow?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                dialogWindow?.let { window ->
+                    window.attributes = window.attributes.apply { this.dimAmount = dimAmount }
+                }
+            }
+            Box(
+                modifier.fillMaxSize().padding(vertical = DialogDefaults.outsideMargin.height),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Card(
+                    modifier = Modifier.padding(horizontal = DialogDefaults.outsideMargin.width)
+                        .widthIn(max = DialogDefaults.MaxWidth).fillMaxWidth().fillMaxHeight(0.92f),
+                    cornerRadius = DialogDefaults.CornerRadius,
+                    colors = CardDefaults.defaultColors(color = DialogDefaults.backgroundColor()),
+                    insideMargin = PaddingValues(
+                        horizontal = DialogDefaults.insideMargin.width,
+                        vertical = DialogDefaults.insideMargin.height
+                    ),
+                    content = { content() }
+                )
+            }
+        }
+        return
+    }
     var visible by remember { mutableStateOf(true) }
     OverlayDialog(
         show = visible,
         modifier = modifier.fillMaxWidth(),
-        liquidGlassBackdrop = LocalPageBackdrop.current,
+        liquidGlassBackdrop = if (useGlassBackdrop) LocalPageBackdrop.current else null,
         onDismissRequest = if (dismissible) ({ visible = false }) else null,
         onDismissFinished = onDismissRequest,
         content = content

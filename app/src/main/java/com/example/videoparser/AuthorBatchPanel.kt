@@ -15,6 +15,7 @@ import com.example.videoparser.model.*
 import com.example.videoparser.parser.douyin.AuthorFeedAccumulator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import com.haooz.nexioui.text.NexioText as Text
@@ -22,6 +23,9 @@ import com.haooz.nexioui.text.NexioText as Text
 @Stable
 internal class AuthorFeedUiState {
     private val accumulator = AuthorFeedAccumulator()
+    val selected = mutableStateMapOf<String, Boolean>()
+    val failures = mutableStateMapOf<String, String>()
+    var savingJob by mutableStateOf<Job?>(null)
 
     var posts by mutableStateOf(emptyList<AuthorPost>())
         private set
@@ -45,6 +49,7 @@ internal class AuthorFeedUiState {
 @Composable
 internal fun AuthorBatchPanel(
     profileId: String, platform: VideoPlatform, feedState: AuthorFeedUiState, coverClient: OkHttpClient,
+    scope: CoroutineScope, requireWriteAccess: suspend () -> Unit,
     parsePost: suspend (VideoLink) -> ParseResult,
     downloader: MediaDownloadRepository, qualityChoices: Map<String, String>, enabled: Boolean,
     onBusy: (Boolean) -> Unit, onStatus: (String) -> Unit,
@@ -54,10 +59,8 @@ internal fun AuthorBatchPanel(
     val palette = LocalAppPalette.current
     val posts = feedState.posts
     val complete = feedState.complete
-    val selected = remember(profileId) { mutableStateMapOf<String, Boolean>() }
-    val failures = remember(profileId) { mutableStateMapOf<String, String>() }
-    var job by remember(profileId) { mutableStateOf<Job?>(null) }
-    val scope = rememberCoroutineScope()
+    val selected = feedState.selected
+    val failures = feedState.failures
     val platformName = when (platform) {
         VideoPlatform.BILIBILI -> "哔哩哔哩"
         VideoPlatform.DOUYIN -> "抖音"
@@ -65,14 +68,16 @@ internal fun AuthorBatchPanel(
         VideoPlatform.PIXIV -> "Pixiv"
     }
     val selectedCount = selected.count { it.value }
-    val startBatchSave: () -> Unit = {
+    val startBatchSave: () -> Unit = start@{
+        if (!enabled || feedState.savingJob?.isActive == true || selectedCount == 0) return@start
         val queue = selectedAuthorPosts(posts, selected.filterValues { it }.keys)
         val choices = qualityChoices.toMap()
         failures.clear()
         onStatus("批量开始 · 已选择 ${queue.size} 条作品")
         onBusy(true)
-        job = scope.launch {
+        feedState.savingJob = scope.launch {
             try {
+                requireWriteAccess()
                 val result = runAuthorBatch(queue, choices,
                     resolve = { post ->
                         val link = VideoLink.parse(post.url).getOrThrow()
@@ -90,7 +95,6 @@ internal fun AuthorBatchPanel(
                     onSaved = { title, uri -> onSaved(title, Uri.parse(uri)) },
                     onCompleted = { selected.remove(it) }
                 )
-                result.completed.forEach { selected.remove(it) }
                 failures.putAll(result.failures)
                 val failedNames = queue.filter { it.id in result.failures }
                     .joinToString("、") { it.title.take(12) }
@@ -100,7 +104,7 @@ internal fun AuthorBatchPanel(
                 throw cancelled
             } catch (error: Exception) {
                 onStatus("批量保存失败：${error.message ?: "未知错误"}，已完成的文件保留。")
-            } finally { onBusy(false) }
+            } finally { feedState.savingJob = null; onBusy(false) }
         }
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -110,8 +114,8 @@ internal fun AuthorBatchPanel(
             loadStatus = if (complete) "已全部加载" else "读取中…",
             details = "主页 ID：$profileId",
             saveText = "保存所选 ($selectedCount)", canSave = selectedCount > 0,
-            enabled = enabled, selectedCount = selectedCount, saving = job?.isActive == true,
-            onSave = startBatchSave, onStop = { job?.cancel() },
+            enabled = enabled, selectedCount = selectedCount, saving = feedState.savingJob?.isActive == true,
+            onSave = startBatchSave, onStop = { feedState.savingJob?.cancel() },
             onSelectAll = { posts.forEach { selected[it.id] = true } },
             onClearSelection = { selected.clear() }
         )

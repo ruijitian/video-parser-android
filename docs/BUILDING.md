@@ -1,8 +1,44 @@
 # 编译指南
 
-0.14.48 统一账号、清晰度和保存相关文案；合并主页与作者详情的平台解析分派；同一抖音作品的分享参数不再造成重复解析，静态图集跳过实况探测任务。
+当前构建运行 `:app:testReleaseUnitTest :app:lintRelease :app:assembleRelease :app:assembleReleaseAndroidTest`。前三项检查主机侧回归、静态分析并生成 Release 包；最后一项只编译设备用触摸测试，不会安装到手机。Rust 的分段解析可单独用 `cargo test --manifest-path native-core/Cargo.toml --locked` 验证。
 
-当前应用 **0.14.48 / 91**，Rust 协议 **0.14.1**。采用 Wrapper 9.9.3、AGP 9.5.3、Kotlin Compose 2.5.0、Compose BOM 2026.12.00、Platform 37.2、Build Tools 37.0.0。AGP 使用内置 Kotlin；`testBuildType = "release"` 保留 Release 单元测试任务。原 Rust Android / Host 任务及签名环境变量继续使用。JitPack 仅允许 `com.github.HaoZai000.*` 依赖组，不给全部依赖开放替代仓库。
+设备测试 `ViewportInstrumentation` 用本地子视图验证旋转后的触点、双指缩放、平移、取消和单指拖动，无需账号。要实际运行，需在兼容 ABI 的测试设备上安装同次构建的应用和测试包，再执行 `adb shell am instrument -w com.example.videoparser.test/com.example.videoparser.ViewportInstrumentation`。它不代替真实登录、相册和分段播放验收。
+
+当前应用 **0.14.66 / 109**，Rust 协议 **0.14.3**。采用 Wrapper 9.9.3、AGP 9.5.3、Kotlin Compose 2.5.0、Compose BOM 2026.12.00、Platform 37.2、Build Tools 37.0.0。AGP 使用内置 Kotlin；默认测试构建类型为 Release。原 Rust Android / Host 任务及签名环境变量继续使用。JitPack 仅允许 `com.github.HaoZai000.*` 依赖组，不给全部依赖开放替代仓库。
+
+重现 GIF 设备回归时，用 `-PtargetAbis=x86_64 -PinstrumentationBuildType=debug :app:assembleDebug :app:assembleDebugAndroidTest` 构建并在专用 x86_64 模拟器安装这两个包。把测试 MP4 放到应用外部文件目录下的 `gif-fixture.mp4`，再运行 `adb shell am instrument -w -e case xGif com.example.videoparser.test/com.example.videoparser.ViewportInstrumentation`。回归直接调用正式下载逻辑，以本地样本代替网络响应，输出成功保存的媒体库 URI 和 MIME。默认 ARM64 发布包不携带样本和设备测试代码。
+
+## 0.14.60 登录外框与滑动触摸
+
+原生 Dialog 不再用不透明全屏背景铺满页面；登录内容被放入统一圆角卡片内，使抖音、哔哩哔哩触摸弹窗边框和尺寸一致。抖音 WebView 按 90° 旋转并交换测量宽高，外层 FrameLayout 保持实际触摸区域，内部 WebView 子视图交换宽高后旋转，由 Android 子视图分发机制反算触摸坐标。外框复用 DialogDefaults 的 42dp 圆角、配色与边距；Dialog 窗口背景透明。三平台登录使用同一窗口外壳。真机官网触摸尚未验收。
+
+## 0.14.58 登录页面内容方向
+
+抖音弹窗继续复用与哔哩哔哩相同的未旋转触摸窗口和圆角内容容器。只旋转官方登录 WebView 90°；通过交换 WebView 的测量宽高，使旋转后的页面在容器内完整显示，标题、状态、按钮和外层边缘保持原方向。
+
+## 0.14.57 登录弹窗统一与抖音方向
+
+抖音与哔哩哔哩均通过同一原生触摸窗口承载 NexioUI 登录布局，避免两种弹窗外壳导致样式不一致；抖音弹窗内容使用 180° Compose 旋转，账号登录 WebView 与官方域名校验逻辑保留。
+
+## 0.14.56 抖音登录触摸窗口
+
+抖音登录弹窗通过原生 Compose Dialog 窗口承载 WebView，绕开 NexioUI `OverlayDialog` 对官网触摸事件的拦截。对话框内部仍使用 NexioUI 标题、关闭按钮、说明和操作按钮，WebView 的官网域名白名单及用户手势弹窗验证保持不变。
+
+## 0.14.55 抖音登录 NexioUI 样式统一
+
+抖音登录弹窗复用哔哩哔哩登录的 NexioUI 对话框、标题、关闭图标、正文、操作按钮及圆角 WebView 容器；底部提供等宽“刷新”和“关闭”按钮。抖音 WebView、登录弹出窗口、官方域名限制和会话 Cookie 行为不变。移除该页面不再使用的 Miuix 依赖。
+
+## 0.14.51 抖音登录页移动布局
+
+抖音登录主 WebView 与弹出窗口统一使用 WebSettings.getDefaultUserAgent 返回的系统 Android UA，按设备宽度布局并关闭 loadWithOverviewMode，关闭 WebView 缩放控件并保留水平滚动条。这样页面按手机宽度渲染，右侧登录入口仍可通过页面自身横向滑动访问。
+
+## 0.14.50 登录入口与弹窗操作
+
+账号登录按钮不再跟随解析或下载的忙碌状态禁用。Pixiv、抖音和哔哩哔哩弹窗复用 NexioUI 按钮和 AppActionRow；两个底部操作均使用相同权重与最小高度，在同一行等宽排列。
+
+## 0.14.49 登录界面布局
+
+账号登录弹窗通过 AppDialog 的 useGlassBackdrop 参数关闭页面玻璃底图，不改变登录页结构和 NexioUI 控件。抖音主 WebView 与登录弹窗窗口同时启用 useWideViewPort、loadWithOverviewMode 和 100% 文本缩放；状态与官方域名说明不设行数上限，使内容完整换行。
 
 ## 0.14.48 文案与解析开销
 

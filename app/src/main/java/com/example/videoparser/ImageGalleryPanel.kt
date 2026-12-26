@@ -26,6 +26,7 @@ import okhttp3.OkHttpClient
 @Composable
 internal fun ImageGalleryPanel(
     info: VideoInfo, client: OkHttpClient, downloader: MediaDownloadRepository,
+    requireWriteAccess: suspend () -> Unit,
     qualityChoices: MutableMap<String, String>, downloading: Boolean,
     onBusy: (Boolean) -> Unit, onStatus: (String) -> Unit,
     onSaved: (String, Uri) -> Unit,
@@ -61,6 +62,7 @@ internal fun ImageGalleryPanel(
                 runSaveAction(
                     setBusy = onBusy,
                     action = {
+                        requireWriteAccess()
                         Result.success(runImageSaveBatch(queue,
                             save = { index ->
                                 val image = info.images[index]

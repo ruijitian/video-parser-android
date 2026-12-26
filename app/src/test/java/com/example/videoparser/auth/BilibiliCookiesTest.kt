@@ -63,7 +63,20 @@ class BilibiliCookiesTest {
                 .build()
         }).build()
 
-        assertTrue(BilibiliSessionStore.isValid("SESSDATA=valid", verifiedClient))
-        assertFalse(BilibiliSessionStore.isValid("SESSDATA=stale", staleClient))
+        assertEquals(SessionCheck.VALID, BilibiliSessionStore.checkSession("SESSDATA=valid", verifiedClient))
+        assertEquals(SessionCheck.EXPIRED, BilibiliSessionStore.checkSession("SESSDATA=stale", staleClient))
+    }
+
+    @Test fun onlyAuthoritativeResponsesExpireASession() {
+        fun check(code: Int, json: String) = BilibiliSessionStore.checkSession("SESSDATA=test", OkHttpClient.Builder().addInterceptor {
+            Response.Builder().request(it.request()).protocol(Protocol.HTTP_1_1).code(code).message("test")
+                .body(json.toResponseBody("application/json".toMediaType())).build()
+        }.build())
+        assertEquals(SessionCheck.EXPIRED, check(200, """{"code":-101}"""))
+        for ((status, body) in listOf(503 to "", 403 to "", 200 to "{}", 200 to "invalid", 200 to """{"code":0,"data":{"isLogin":"no"}}""")) {
+            assertEquals(SessionCheck.UNAVAILABLE, check(status, body))
+        }
+        assertEquals(SessionCheck.UNAVAILABLE, BilibiliSessionStore.checkSession("SESSDATA=test",
+            OkHttpClient.Builder().addInterceptor { throw java.io.IOException("offline") }.build()))
     }
 }

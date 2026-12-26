@@ -20,6 +20,25 @@ import org.junit.Test
 import java.io.IOException
 
 class XParserTest {
+    @Test fun distinguishesGifFromVideoInAMixedPostAndPreservesTheReportedFallbackGif() = runBlocking {
+        val post = "2134941771943604475"
+        val url = "https://video.twimg.com/tweet_video/HZ_kb9pbwAAC5xP.mp4"
+        val official = """{"id_str":"$post","mediaDetails":[{"type":"video","video_info":{"variants":[{"url":"https://video.twimg.com/a/640x480/clip.mp4"}]}},{"type":"animated_gif","video_info":{"variants":[{"url":"$url"}]}}]}"""
+        val fallback = """{"code":200,"tweet":{"id":"$post","media":{"all":[{"type":"gif","width":480,"height":480,"url":"$url"}]}}}"""
+        val link = VideoLink.parse("https://x.com/ddj_nb666/status/$post?s=19").getOrThrow()
+        for (useFallback in listOf(false, true)) {
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val r = chain.request()
+                if (useFallback && r.url.host == "cdn.syndication.twimg.com") response(r, 403, "")
+                else response(r, 200, if (useFallback) fallback else official)
+            }.build()
+            val result = XParser(client).parse(link) as ParseResult.Success
+            assertEquals(if (useFallback) listOf(true) else listOf(false, true), result.video.variants.map { it.animatedGif })
+            assertEquals(url, result.video.variants.last().videoUrl)
+            if (useFallback) assertEquals("480×480", result.video.variants.single().label)
+        }
+    }
+
     private val id = "1818329917903516049"
     private val video = """{"id_str":"$id","text":"Public video","user":{"name":"Author"},"video":{"poster":"https://pbs.twimg.com/ext_tw_video_thumb/a.jpg","variants":[{"type":"video/mp4","src":"https://video.twimg.com/a/1280x720/high.mp4"},{"type":"video/mp4","src":"https://video.twimg.com/a/640x360/low.mp4"}]}}"""
     private val photos = """{"code":200,"tweet":{"id":"$id","text":"Photos","author":{"name":"Author"},"media":{"photos":[{"url":"https://pbs.twimg.com/media/one.jpg"},{"url":"https://pbs.twimg.com/media/two.png?name=orig"}]}}}"""

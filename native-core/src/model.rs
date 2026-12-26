@@ -11,6 +11,7 @@ pub struct Variant {
     pub referer_url: Option<String>,
     pub fallback_video_urls: Vec<String>,
     pub fallback_audio_urls: Vec<String>,
+    pub segments: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]

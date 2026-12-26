@@ -43,7 +43,7 @@ class BilibiliParser(private val client: OkHttpClient, private val cookieHeader:
             initial.variants.forEach { variants[it.id] = it }
             // A DASH response commonly includes every actual quality: reuse all tracks.
             for (quality in (initial.accepted + initial.quality).distinct()) {
-                if ("bilibili-$bvid-$quality" in variants || quality == initial.quality) continue
+                if ("bilibili-$bvid-$quality" in variants || quality == initial.quality || quality == DEFAULT_QUALITY) continue
                 val supplemental = request(playUrl(bvid, view.cid, quality), "biliPlay", BiliPlay::class.java, context) ?: continue
                 if (supplemental.error == null) supplemental.variants.forEach { variants.putIfAbsent(it.id, it) }
             }

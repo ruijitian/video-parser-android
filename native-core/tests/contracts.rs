@@ -7,6 +7,24 @@ fn call(op: &str, input: &str, context: Value) -> Value {
 }
 
 #[test]
+fn never_offers_a_partial_segment_set() {
+    let url = "https://v.bilivideo.com/one.mp4";
+    for parts in [
+        json!([{"order":1,"url":url},{"order":3,"url":url}]),
+        json!([{"order":1,"url":url},{"order":1,"url":url}]),
+        json!([{"url":url},{}]),
+    ] {
+        let out = call(
+            "biliPlay",
+            &json!({"code":0,"data":{"durl":parts}}).to_string(),
+            json!({"bvid":"BV1234567890"}),
+        );
+        assert!(out["error"].is_string());
+        assert!(out["variants"].is_null());
+    }
+}
+
+#[test]
 fn parses_shared_links_and_rejects_impostor_hosts() {
     let parsed = call(
         "link",

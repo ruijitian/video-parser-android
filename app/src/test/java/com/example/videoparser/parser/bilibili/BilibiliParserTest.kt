@@ -243,6 +243,22 @@ class BilibiliParserTest {
         assertTrue(result.video.variants.all { it.audioUrl == "https://v.bilivideo.com/audio.m4s" })
     }
 
+    @Test fun preservesAllSegmentsAndDoesNotRepeatAnAlreadyDowngradedRequest() = runBlocking {
+        val id = "BV1dhCWzHEzx"
+        val qualities = mutableListOf<String?>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val body = if (req.url.encodedPath.endsWith("view")) """{"code":0,"data":{"cid":42,"title":"两段"}}""" else {
+                qualities.add(req.url.queryParameter("qn"))
+                """{"code":0,"data":{"quality":16,"accept_quality":[32,16],"durl":[{"order":2,"url":"https://v.bilivideo.com/b.mp4"},{"order":1,"url":"https://v.bilivideo.com/a.mp4","backup_url":["https://v.bilivideo.com/a2.mp4"]}]}}"""
+            }
+            response(req, 200, body)
+        }.build()
+        val result = BilibiliParser(client).parse(VideoLink.parse("https://www.bilibili.com/video/$id").getOrThrow()) as ParseResult.Success
+        assertEquals(listOf("32"), qualities)
+        assertEquals(listOf(listOf("https://v.bilivideo.com/a.mp4", "https://v.bilivideo.com/a2.mp4"), listOf("https://v.bilivideo.com/b.mp4")), result.video.variants.single().segments)
+    }
+
     private fun response(request: okhttp3.Request, code: Int, body: String) = Response.Builder()
         .request(request)
         .protocol(Protocol.HTTP_1_1)

@@ -1,6 +1,6 @@
 [package]
 name = "videoparser-core"
-version = "0.14.1"
+version = "0.14.3"
 edition = "2021"
 publish = false
 
@@ -9,6 +9,7 @@ name = "videoparser_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+gif = { version = "=0.13.3", default-features = false, features = ["std", "color_quant"] }
 jni = "=0.21.1"
 regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }

@@ -118,14 +118,34 @@ pub fn play(input: &str, context: &Value) -> Option<String> {
         }
         tracks.insert(id, (priority, video_urls));
     }
-    if tracks.is_empty() {
-        if let Some(stream) = data["durl"].as_array().and_then(|array| array.first()) {
-            let video_urls = urls(stream);
-            if !video_urls.is_empty() {
-                tracks.insert(quality, ((true, 0), video_urls));
+    let mut segments = Vec::new();
+    let progressive = tracks.is_empty();
+    if progressive {
+        if let Some(parts) = data["durl"].as_array() {
+            let mut ordered: Vec<_> = parts.iter().collect();
+            if ordered.iter().any(|part| part.get("order").is_some()) {
+                ordered.sort_by_key(|part| number(&part["order"]));
+                if ordered
+                    .iter()
+                    .enumerate()
+                    .any(|(i, part)| number(&part["order"]) != Some(i as i64 + 1))
+                {
+                    return encode(json!({"error":"MALFORMED"}));
+                }
+            }
+            segments = ordered.into_iter().map(urls).collect();
+            if segments.iter().any(Vec::is_empty) {
+                return encode(json!({"error":"NO_MEDIA"}));
+            }
+            if let Some(first) = segments.first() {
+                tracks.insert(quality, ((true, 0), first.clone()));
+            }
+            if segments.len() <= 1 {
+                segments.clear();
             }
         }
     }
+    let audio = if progressive { Vec::new() } else { audio };
     let variants: Vec<_> = tracks
         .into_iter()
         .rev()
@@ -137,6 +157,7 @@ pub fn play(input: &str, context: &Value) -> Option<String> {
             referer_url: Some(format!("https://www.bilibili.com/video/{bvid}/")),
             fallback_video_urls: video_urls.into_iter().skip(1).collect(),
             fallback_audio_urls: audio.iter().skip(1).cloned().collect(),
+            segments: std::mem::take(&mut segments),
         })
         .collect();
     encode(json!({"quality":quality,"accepted":accepted,"variants":variants}))

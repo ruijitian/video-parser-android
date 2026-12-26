@@ -7,6 +7,7 @@ mod motion_photo;
 mod mp4;
 mod pixiv;
 mod x;
+mod x_gif;
 
 use jni::{
     objects::{JByteArray, JObject, JString},

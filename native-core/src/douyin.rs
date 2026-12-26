@@ -201,7 +201,16 @@ fn extract_images(item: &Value, motion_context: Option<(&str, &str)>) -> Vec<Ima
                     && (video["play_addr"].is_object() || video["bit_rate"].is_array())
             });
             Some(Image {
-                id: text(&image["id"]).unwrap_or_else(|| format!("image-{}", index + 1)),
+                // Both album endpoints publish the same storage URI even when their CDN URLs differ.
+                id: image["uri"]
+                    .as_str()
+                    .filter(|uri| {
+                        uri.starts_with("tos-")
+                            && uri.split_once('/').is_some_and(|(_, key)| !key.is_empty())
+                    })
+                    .map(|uri| format!("asset:{uri}"))
+                    .or_else(|| text(&image["id"]).map(|id| format!("id:{id}")))
+                    .unwrap_or_else(|| format!("image-{}", index + 1)),
                 url: primary,
                 fallback_urls: urls.into_iter().skip(1).collect(),
                 motion_variants: motion_context

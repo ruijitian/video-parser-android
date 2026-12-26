@@ -21,6 +21,52 @@ import java.io.IOException
 import java.net.URI
 
 class DouyinH5ParserTest {
+    @Test fun reportedTwoPictureNoteDoesNotCountDetailRenditionsAsExtraSlides() = runBlocking {
+        val id = "7721766196731818469"
+        val share = "https://v.douyin.com/SfSlXfuJLTU/"
+        val keys = listOf("o4Rp5HwIifBAlowiJTCzA1Oy5AnEeAAAE4XWP1", "ok8xhzKsTAAAGF2AAgef4A3AJzfYpuZXOgqyeD").map { "tos-cn-i-0813c000-ce/$it" }
+        val pageUrls = listOf("p5-ex-gddgtc-sign" to "2016:1440", "p11-sign" to "1834:3502").mapIndexed { i, (host, size) ->
+            "https://$host.douyinpic.com/${keys[i]}~tplv-dy-lqen-new:$size:q80.webp?sign=page"
+        }
+        val detailUrls = keys.map { "https://p3-pc-sign.douyinpic.com/$it~tplv-dy-aweme-images:q75.webp?sign=detail" }
+        fun rows(urls: List<String>) = keys.indices.joinToString { i -> """{"uri":"${keys[i]}","url_list":["${urls[i]}"]}""" }
+        val page = """<script>"videoInfoRes":{"item_list":[{"aweme_id":"$id","images":[${rows(pageUrls)}]}]}</script>"""
+        val detail = """{"aweme_detail":{"aweme_id":"$id","images":[${rows(detailUrls)}]}}"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            when (r.url.host) {
+                "v.douyin.com" -> response(r, 302, "").newBuilder().header("Location", "https://www.iesdouyin.com/share/note/$id/").build()
+                "www.iesdouyin.com" -> response(r, 200, page)
+                "api.amemv.com" -> response(r, 200, detail)
+                else -> error("unexpected host: ${r.url.host}")
+            }
+        }.build()
+        val info = (DouyinParser(client).parse(VideoLink.parse(share).getOrThrow()) as ParseResult.Success).video
+        assertEquals(2, info.images.size)
+        assertEquals(pageUrls, info.images.map { it.url })
+        assertEquals(detailUrls, info.images.map { it.fallbackUrls.single() })
+        assertEquals(2, com.example.videoparser.download.batchMedia(info, emptyMap()).size)
+    }
+
+    @Test fun reorderedSourcesKeepMotionOnItsOwnSlideAndKeepDifferentSameNamedPictures() = runBlocking {
+        val id = "7715695469389312497"
+        val pageA = "https://p3.douyinpic.com/a/thumb.webp"
+        val pageB = "https://p3.douyinpic.com/b/thumb.webp"
+        val extra = "https://p9.douyinpic.com/c/thumb.webp"
+        val motion = "https://sf6-cdn-tos.douyinstatic.com/live-photo.mp4"
+        val page = """<script>"videoInfoRes":{"item_list":[{"aweme_id":"$id","images":[{"uri":"tos-test/a","url_list":["$pageA"]},{"uri":"tos-test/b","url_list":["$pageB"]}]}]}</script>"""
+        val detail = """{"aweme_detail":{"aweme_id":"$id","images":[{"uri":"tos-test/b","url_list":["https://p9.douyinpic.com/b/thumb.webp"],"video":{"width":1280,"height":720,"play_addr":{"url_list":["$motion"]}}},{"uri":"tos-test/a","url_list":["https://p9.douyinpic.com/a/thumb.webp"]},{"url_list":["$extra"]}]}}"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            response(r, 200, if (r.url.host == "www.iesdouyin.com") page else detail)
+        }.build()
+        val info = (DouyinParser(client).parse(VideoLink.parse("https://www.iesdouyin.com/share/note/$id/").getOrThrow()) as ParseResult.Success).video
+        assertEquals(listOf(pageA, pageB, extra), info.images.map { it.url })
+        assertTrue(info.images[0].motionVariants.isEmpty())
+        assertEquals(motion, info.images[1].motionVariants.single().videoUrl)
+        assertTrue(info.images[2].motionVariants.isEmpty())
+    }
+
     @Test fun parsesSharedImageNotesAndExtractsOnlyApprovedImageHosts() = runBlocking {
         val id = "7718249055864265691"
         val page = """<script>"videoInfoRes":{"item_list":[{"aweme_id":"$id","desc":"图文测试","author":{"nickname":"测试作者"},"image_post_info":{"images":[{"id":"a","url_list":["https://p3.douyinpic.com/one.jpg","https://evil.example/steal.jpg"]},{"id":"b","url_list":["https://p9-sign.byteimg.com/two.webp"]}]}}]}</script>"""
@@ -503,6 +549,26 @@ class DouyinH5ParserTest {
         assertTrue(parser.parse(VideoLink.parse("https://www.douyin.com/note/$id").getOrThrow()) is ParseResult.Success)
 
         assertEquals("note and video parsing contexts must stay separate", 2, pageRequests)
+    }
+
+    @Test fun twoSharesAndADirectLinkFetchTheWorkOnce() = runBlocking {
+        val id = "1234567890123456789"
+        var metadata = 0
+        var redirects = 0
+        val direct = "https://www.douyin.com/video/$id"
+        val builder = cacheTestClient(id) { metadata++ }.newBuilder()
+        builder.interceptors().add(0, Interceptor { chain ->
+            if (chain.request().url.host == "v.douyin.com") {
+                redirects++
+                response(chain.request(), 302, "").newBuilder().header("Location", direct).build()
+            } else chain.proceed(chain.request())
+        })
+        val parser = DouyinParser(builder.build())
+        for (url in listOf("https://v.douyin.com/One/", direct, "https://v.douyin.com/Two/", "https://v.douyin.com/One/")) {
+            assertTrue(parser.parse(VideoLink.parse(url).getOrThrow()) is ParseResult.Success)
+        }
+        assertEquals(2, redirects)
+        assertEquals(1, metadata)
     }
 
     @Test fun failedParseIsNotCached() = runBlocking {

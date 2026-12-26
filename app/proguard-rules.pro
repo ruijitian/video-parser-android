@@ -1,5 +1,7 @@
 # Native JNI exports contain the JVM class and method names.
 -keep class com.example.videoparser.core.RustCore { *; }
+# The GIF encoder requests one decoded frame at a time through the standard Java interface.
+-keepclassmembers class * implements java.util.function.IntFunction { public java.lang.Object apply(int); }
 
 # Gson reads these small Rust bridge DTOs by field name. Keep only their
 # reflective fields/constructors; unused Kotlin helpers remain removable.

@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.google.gson.JsonParser
+import com.example.videoparser.parser.readParserText
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.nio.ByteBuffer
@@ -41,6 +42,8 @@ internal object BilibiliCookies {
     }
 }
 
+internal enum class SessionCheck { VALID, EXPIRED, UNAVAILABLE }
+
 internal class BilibiliSessionStore(context: Context) {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
@@ -56,9 +59,8 @@ internal class BilibiliSessionStore(context: Context) {
         BilibiliCookies.sanitize(String(cipher.doFinal(ciphertext), Charsets.UTF_8))
     }.getOrNull()
 
-    fun validateAndSave(rawCookie: String, client: OkHttpClient): Boolean {
+    fun saveVerified(rawCookie: String): Boolean {
         val cookieHeader = BilibiliCookies.sanitize(rawCookie) ?: return false
-        if (!isValid(cookieHeader, client)) return false
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val ciphertext = cipher.doFinal(cookieHeader.toByteArray(Charsets.UTF_8))
@@ -87,9 +89,9 @@ internal class BilibiliSessionStore(context: Context) {
         private const val IV_LENGTH = 12
         private const val TAG_BITS = 128
 
-        fun isValid(rawCookie: String, client: OkHttpClient): Boolean {
-            val cookieHeader = BilibiliCookies.sanitize(rawCookie) ?: return false
-            return runCatching {
+        fun checkSession(rawCookie: String, client: OkHttpClient): SessionCheck {
+            val cookieHeader = BilibiliCookies.sanitize(rawCookie) ?: return SessionCheck.EXPIRED
+            return try {
                 val request = Request.Builder()
                     .url("https://api.bilibili.com/x/web-interface/nav")
                     .header("User-Agent", USER_AGENT)
@@ -97,12 +99,19 @@ internal class BilibiliSessionStore(context: Context) {
                     .header("Cookie", cookieHeader)
                     .build()
                 client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use false
-                    val root = JsonParser.parseString(response.body?.string().orEmpty()).takeIf { it.isJsonObject }
-                        ?.asJsonObject ?: return@use false
-                    root["code"]?.asInt == 0 && root["data"]?.asJsonObject?.get("isLogin")?.asBoolean == true
+                    if (!response.isSuccessful) return@use SessionCheck.UNAVAILABLE
+                    val root = JsonParser.parseString(response.body?.readParserText().orEmpty()).asJsonObject
+                    when (root["code"]?.asInt) {
+                        -101 -> SessionCheck.EXPIRED
+                        0 -> when (root.getAsJsonObject("data")?.get("isLogin")?.asJsonPrimitive?.takeIf { it.isBoolean }?.asBoolean) {
+                            true -> SessionCheck.VALID
+                            false -> SessionCheck.EXPIRED
+                            null -> SessionCheck.UNAVAILABLE
+                        }
+                        else -> SessionCheck.UNAVAILABLE
+                    }
                 }
-            }.getOrDefault(false)
+            } catch (_: Exception) { SessionCheck.UNAVAILABLE }
         }
 
         private fun key(): SecretKey {

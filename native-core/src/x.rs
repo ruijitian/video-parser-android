@@ -3,6 +3,7 @@ use crate::{
     model::{encode, number, text, Image, Variant},
 };
 use regex::Regex;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 use url::Url;
@@ -90,7 +91,21 @@ fn stream(value: &Value, direct: bool) -> Option<Stream> {
     })
 }
 
-fn video_variants(item: &Value, index: usize, multiple: bool, referer: &str) -> Vec<Variant> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct XVariant {
+    #[serde(flatten)]
+    stream: Variant,
+    animated_gif: bool,
+}
+
+fn video_variants(
+    item: &Value,
+    index: usize,
+    multiple: bool,
+    animated_gif: bool,
+    referer: &str,
+) -> Vec<XVariant> {
     let candidates = item
         .pointer("/video_info/variants")
         .or_else(|| item.get("variants"))
@@ -129,7 +144,11 @@ fn video_variants(item: &Value, index: usize, multiple: bool, referer: &str) -> 
             format!("MP4 {}", groups.len() + 1)
         };
         let label = if multiple {
-            format!("视频 {} · {size}", index + 1)
+            format!(
+                "{} {} · {size}",
+                if animated_gif { "GIF" } else { "视频" },
+                index + 1
+            )
         } else {
             size
         };
@@ -142,7 +161,13 @@ fn video_variants(item: &Value, index: usize, multiple: bool, referer: &str) -> 
         };
         groups.push((entry.width, entry.height, variant));
     }
-    groups.into_iter().map(|(_, _, variant)| variant).collect()
+    groups
+        .into_iter()
+        .map(|(_, _, stream)| XVariant {
+            stream,
+            animated_gif,
+        })
+        .collect()
 }
 
 pub fn parse(input: &str, context: &Value) -> Option<String> {
@@ -198,21 +223,34 @@ pub fn parse(input: &str, context: &Value) -> Option<String> {
             entries.extend(photos.iter().take(16).map(|photo| (photo, "photo")));
         }
         if let Some(videos) = tweet.pointer("/media/videos").and_then(Value::as_array) {
-            entries.extend(videos.iter().take(16).map(|video| (video, "video")));
+            entries.extend(
+                videos
+                    .iter()
+                    .take(16)
+                    .map(|video| (video, video["type"].as_str().unwrap_or("video"))),
+            );
         } else if let Some(video) = tweet.get("video").filter(|v| v.is_object()) {
-            entries.push((video, "video"));
+            entries.push((video, video["type"].as_str().unwrap_or("video")));
         }
     }
-    let videos: Vec<&Value> = entries
+    let videos: Vec<_> = entries
         .iter()
         .filter(|(_, kind)| matches!(*kind, "video" | "animated_gif" | "gif"))
-        .map(|(v, _)| *v)
+        .copied()
         .collect();
     let referer = format!("https://x.com/i/status/{expected}");
-    let variants: Vec<Variant> = videos
+    let variants: Vec<_> = videos
         .iter()
         .enumerate()
-        .flat_map(|(i, video)| video_variants(video, i, videos.len() > 1, &referer))
+        .flat_map(|(i, (video, kind))| {
+            video_variants(
+                video,
+                i,
+                videos.len() > 1,
+                matches!(*kind, "gif" | "animated_gif"),
+                &referer,
+            )
+        })
         .collect();
     let mut images: Vec<Image> = Vec::new();
     for (item, kind) in &entries {
@@ -243,7 +281,7 @@ pub fn parse(input: &str, context: &Value) -> Option<String> {
     }
     let cover = videos
         .iter()
-        .find_map(|video| image_url(video))
+        .find_map(|(video, _)| image_url(video))
         .or_else(|| images.first().map(|image| image.url.clone()));
     let title = tweet["text"]
         .as_str()

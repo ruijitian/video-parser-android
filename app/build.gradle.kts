@@ -17,7 +17,7 @@ require(releaseSigning.values.all { it.isNullOrBlank() } || releaseSigning.value
 android {
     namespace = "com.example.videoparser"
     buildToolsVersion = "37.0.0"
-    testBuildType = "release"
+    testBuildType = providers.gradleProperty("instrumentationBuildType").orElse("release").get()
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -28,8 +28,9 @@ android {
         applicationId = "com.example.videoparser"
         minSdk = 26
         targetSdk = 34
-        versionCode = 91
-        versionName = "0.14.48"
+        testInstrumentationRunner = "com.example.videoparser.ViewportInstrumentation"
+        versionCode = 109
+        versionName = "0.14.66"
         ndk { abiFilters += targetAbis }
     }
     signingConfigs {

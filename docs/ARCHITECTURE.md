@@ -1,6 +1,6 @@
 # 架构说明
 
-0.14.48 统一账号、清晰度和保存相关文案；合并主页与作者详情的平台解析分派；同一抖音作品的分享参数不再造成重复解析，静态图集跳过实况探测任务。
+抖音登录主网页及官方子窗口共用 `LoginWebViewport`：WebView 的逻辑尺寸随容器尺寸确定，双指移动不会引起网页重新排版。两指间距决定缩放（50%–200%），中点位移决定平移；第二个触点到来时只取消一次网页触摸，直到所有手指松开。单指手势完整交给网页。仅内部网页旋转 90°，三平台共享登录卡片；子窗口收到自己的关闭回调时才关闭。
 
 主页结果由 `videoResultContent` 挂载；图片通过 `ImageGalleryPanel` 内嵌展示，图文网格按可用宽度限制为最多三行。作者作品通过 `AuthorBatchPanel` 占据屏幕剩余高度，外层页面及顶栏不消费列表滚动，只有作者双列网格滚动。作者 `LazyGridState` 由主页按平台/作者持有，在进入详情后仍保留；列表内部不设置回到顶部按钮，详情/普通主页回到顶部操作页面滚动。作者详情使用同一 `videoResultContent` 直接渲染在主页，返回动作仅清除当前详情状态，不切换到独立 `Scaffold`。主页解析输入区与底部导航不因作者主页状态隐藏；保存记录和账号页可正常切换。`shouldShowStandaloneMediaDetails` 将多图抖音图集按图文模式展示；`MediaCollectionHeader` 在左侧显示作品标题、作者及编号，各项信息均单行省略；右侧保存按钮填满操作列，全选和取消各占一半，按钮最小高度分别为44dp和40dp，垂直及水平间距8dp。单视频和带视频的 X 混合帖仍显示原视频区域。
 
@@ -24,9 +24,9 @@ Kotlin 下载 / DASH 合成 / Android 媒体库 / 本地历史
 
 本应用没有自建后端，不是全 Rust APK。Android 系统和 UI 代码保留 Kotlin，计算与结构解析通过 JNI 调用 Rust。
 
-UI 通过 SoftGlassTheme → NexioTheme → Scaffold 统一注入主题和材质。底栏在解析、已保存、账号三页间切换；作者列表保持固定头部和内部滚动网格，详情在主页结果区展示并通过返回按钮回到列表。账号及清晰度菜单直接调用库的 OptionDropdownMenu；OverlayDialog 和默认 PopupHost 承载弹层，不再实现自定义箭头、坐标定位或备用折叠列表。公共 UI 组合在 NexioControls.kt：AppButton 统一文字样式和尺寸，AppTextButton 统一轻量操作，AppActionRow 复用 FlowRow 实现按内容排列和换行，连续圆角由 SoftGlass shape 提供。用户图标资源不改动。
+UI 通过 SoftGlassTheme → NexioTheme → Scaffold 统一注入主题和材质。底栏在解析、已保存、账号三页间切换；作者列表保持固定头部和内部滚动网格，详情在主页结果区展示并通过返回按钮回到列表。账号及清晰度菜单直接调用库的 OptionDropdownMenu；OverlayDialog 和默认 PopupHost 承载弹层，不再实现自定义箭头、坐标定位或备用折叠列表。公共 UI 组合在 NexioControls.kt：AppButton 统一文字样式和尺寸，AppTextButton 统一轻量操作，AppActionRow 使用等权 Row 对齐双按钮操作。连续圆角由 SoftGlass shape 提供。用户图标资源不改动。
 
-应用版本 0.14.47 / 90，Rust 协议 0.14.1。平台解析和会话逻辑保持不变；保存操作通过 runSaveAction 统一异常转结果、取消传播与 finally 状态复位。下载临时文件在 try 内创建并在 finally 中清理，作者详情直接显示保存状态与进度。NexioUI / SoftGlass 是实际运行时依赖，Pexiov 只作为页面模式参考，没有复制其应用源码。
+应用版本 0.14.50 / 93，Rust 协议 0.14.1。登录弹窗沿用 OverlayDialog；抖音、Pixiv、哔哩哔哩账号动作在共享 RowScope 操作行内等宽排列。进入官方登录页不受解析/下载忙碌状态阻止；登录页面不采样页面玻璃底图，抖音 WebView 继续使用宽视口概览缩放。平台解析和会话逻辑保持不变；保存操作通过 runSaveAction 统一异常转结果、取消传播与 finally 状态复位。下载临时文件在 try 内创建并在 finally 中清理，作者详情直接显示保存状态与进度。NexioUI / SoftGlass 是实际运行时依赖，Pexiov 只作为页面模式参考，没有复制其应用源码。
 
 ## 目录
 
@@ -57,20 +57,23 @@ UI 通过 SoftGlassTheme → NexioTheme → Scaffold 统一注入主题和材质
 
 ## JNI 契约
 
-Rust 输出 JSON，Kotlin 通过 Gson 转换为 DTO；MP4 检查返回定长整数数组。应用版本为 0.14.28，Rust 核心桥接协议保持 0.14.1；图片 DTO 的 motionVariants、motionMediaId 与 motionSourceEdge 对应各自实况视频，普通图片不触发动态探测。清晰度探测补查 default 原始流，并根据实际 MP4 尺寸标注，避免把请求档位当作返回分辨率。Motion Photo 的两个 Camera 展示时间戳设为 0，与视频首帧对齐。修改桥接契约时必须同步版本检查、DTO 和测试。
+0.14.65 的桥接协议 0.14.3 为 X 的每个视频档位保留 `animatedGif` 标记。导出时由 Android 解码并提供单帧像素，Rust `gif` 编码器顺序写入临时文件；只有完整编码成功才发布到图片媒体库。此流程不依赖 FFmpeg 或远程转码服务。
+
+Rust 输出 JSON，Kotlin 通过 Gson 转换为 DTO；MP4 检查返回定长整数数组。0.14.63 使用桥接协议 0.14.2：`MediaVariant.segments` 表示按顺序排列的分段，每段各有自己的候选地址，不能与同段镜像混用。图片 DTO 的 motionVariants、motionMediaId 与 motionSourceEdge 对应各自实况视频，普通图片不触发动态探测。清晰度按实际 MP4 尺寸标注。Motion Photo 的两个 Camera 展示时间戳设为 0，与视频首帧对齐。
 
 R8 必须保留 JNI 类与方法名，以及反射序列化需要的 DTO 字段和构造器。相关规则位于 `app/proguard-rules.pro`。只运行 Debug 测试不能覆盖 Release 混淆风险。
 
 ## 性能与边界
 
-- 抖音成功解析缓存采用 60 秒 TTL 和最多 32 条 LRU。
+- 抖音解析结果与短链映射使用独立、有界的内存缓存（各最多 32 条、60 秒）。已知短链直接复用作品结果，新短链完成跳转后也可命中同一作品；失败结果不缓存。
+- 当前作者的勾选、失败记录及批量任务由主页持有，子面板离开组合不会取消任务。此状态不跨进程，也不等同于后台下载服务。
 - HTTP 正文最大 5 MiB。正文超限和成功响应解码失败属于确定性结果，不会重复下载；传输错误和 408 / 425 / 429 / 5xx 仍按各解析器的有限策略重试。抖音空分享页保留其会话初始化重试。
 - 封面位图用 Android `LruCache` 按约 12 MiB 解码内存上限复用，滚动离屏后再次显示时避免重复下载与解码；作者页面和面板使用 Column weight 分配剩余高度，只有双列网格滚动，头部操作和自然换行的底部说明固定；系统安全区域由 Scaffold 统一避让。
 - 抖音多张实况图片的补充档位探测保持原图片顺序、最多两张同时运行；每个视频流内部仍使用既有有限请求与字节上限。
-- 抖音网页登录保留真实用户点击：只接受来自抖音官方主域/子域且带用户手势的新窗口请求，设置域名提示并限制主框架 HTTPS 导航；WebView 不使用脚本模拟点击。作者主页多视频状态由 PredictiveBackHandler 接收系统返回手势并随手势进度移动页面，返回单条解析页；批量下载中提示先停止任务。
-- 抖音作者主页通过 AndroidX WebKit document-start script 观察官方页面 Fetch / XHR。B 站主页先观察同一官方页面；首屏无数据时使用独立官方 API 直连，优先系列列表并回退空间列表；之后的翻页也优先直连，失败再使用 WebView 页面会话。直连仅允许 `api.bilibili.com`，关闭 CookieJar 和跨域重定向，只发送设备标识及白名单登录 Cookie；列表响应按作者 UID、页码、BVID 和封面主机验证。验证码或过期会话停止读取并提示，不保存完整网页或响应日志。用户选中作品后按平台复用解析器和下载仓库逐条刷新媒体 URL；批量状态分别统计作品与媒体文件。作者详情使用独立 Scaffold 与 backdrop，让清晰度菜单显示在当前详情层；较长图文在详情页内滚动。
+- 抖音网页登录保留真实用户点击：只接受来自抖音官方主域/子域且带用户手势的新窗口请求，设置域名提示并限制主框架 HTTPS 导航；WebView 不使用脚本模拟点击。作者详情通过系统返回回到同一主页列表。
+- 抖音作者主页通过 AndroidX WebKit document-start script 观察官方页面 Fetch / XHR。B 站主页先观察同一官方页面；首屏无数据时使用独立官方 API 直连，优先系列列表并回退空间列表；之后的翻页也优先直连，失败再使用 WebView 页面会话。直连仅允许 `api.bilibili.com`，关闭 CookieJar 和跨域重定向，只发送设备标识及白名单登录 Cookie；列表响应按作者 UID、页码、BVID 和封面主机验证。验证码或过期会话停止读取并提示，不保存完整网页或响应日志。用户选中作品后按平台复用解析器和下载仓库逐条刷新媒体 URL；批量状态分别统计作品与媒体文件。作者详情复用主页的结果区，清晰度菜单在当前详情中打开。
 - 抖音实况图文同时保留图片并解析 `images[].video` 动态流；每张图片的 motionVariants 保留其专属视频档位和备用地址，单个播放地址也可回退提取。实况保存入口和批量保存调用 downloadMotionPhoto，将 JPEG 主图、Rust 生成的 Camera / Container XMP 与动态 MP4 流式组合为实况 JPG，写入 MediaStore.Images；先验证真实 video/ 轨道，封面使用 BitmapFactory 采样并转为 JPEG，失败或取消删除未完成媒体项与临时文件；静态封面使用单独图片入口；存在图片时不把顶层配乐当作画面下载。
-- B 站复用单次 DASH 响应的实际视频轨道，只补请求缺失档位。
+- B 站复用 DASH 的实际视频轨道；只补查缺失且尚未请求的档位。对 progressive `durl`，按序将各段下载到同一可复用临时文件；兼容的 MP4 轨道经 MediaExtractor/MediaMuxer 排到同一时间轴，无需重新编码。全部段成功才发布，失败清理临时文件。会话验证区分有效、过期和暂时不可用；只有明确失效或用户退出才清理已存会话。
 - X 先访问官方 syndication 接口，公开媒体不可用时回退 FxTwitter；每源最多两次请求、单次 12 秒、禁重定向和 Cookie，使用 no-cache 重新验证缓存；回退源短暂返回 404 / 无媒体时在本次解析内重试一次。Rust 的 `native-core/src/x.rs` 校验返回帖子编号，隔离被引用帖媒体；按每段视频分别合并同尺寸镜像，拒绝把 HLS 清单作为 MP4。图片下载使用原图，界面预览使用 medium 尺寸。
 - Pixiv 通过官方 AJAX 元数据与插画页接口读取单个作品；受限小说没有正文时返回登录要求，不访问未授权内容。只将白名单 Pixiv 会话 Cookie 发给官方 API；登录确认时合并官方登录域和作品域 Cookie，并使用 Android Keystore 加密保存，偏好设置不参与云备份或设备迁移。插画图像 URL 必须为 HTTPS `i.pximg.net`。小说格式转换在 Rust 完成，界面只显示有限预览，完整文档由 Android 保存为 UTF-8 TXT。
 - 播放流探测限制候选、并发、读取段数与字节数，按 MP4 box 跳过大媒体区块。

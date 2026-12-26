@@ -100,6 +100,7 @@ import com.example.videoparser.download.MediaDownloadRepository
 import com.example.videoparser.download.runSaveAction
 import com.example.videoparser.auth.BilibiliCookies
 import com.example.videoparser.auth.BilibiliSessionStore
+import com.example.videoparser.auth.SessionCheck
 import com.example.videoparser.auth.PixivSessionStore
 import com.example.videoparser.link.VideoLink
 import com.example.videoparser.model.MediaVariant
@@ -209,6 +210,7 @@ internal object UiCopy {
     const val SESSION_SAVED = "登录会话已加密保存"
     const val NOT_LOGGED_IN = "未登录"
     const val LOGIN_EXPIRED = "登录已失效，请重新登录"
+    const val SESSION_UNVERIFIED = "待验证"
     const val SESSION_HELP = "密码由平台官方页面处理；登录会话在本机加密保存。"
     const val SESSION_SAVED_HELP = "登录会话已加密保存，请重新解析内容。"
     const val SESSION_REMOVED = "登录会话已从本机删除。"
@@ -280,6 +282,7 @@ private fun VideoParserScreen(initial: String) {
     val xParser = remember(client) { XParser(client) }
     val pixivParser = remember(client) { PixivParser(client) }
     val scope = rememberCoroutineScope()
+    val requireWriteAccess = rememberMediaWriteAccess()
     val screenScrollState = rememberScrollState()
 
     var link by remember { mutableStateOf(initial) }
@@ -367,18 +370,22 @@ private fun VideoParserScreen(initial: String) {
     LaunchedEffect(bilibiliSession, client) {
         val savedCookie = withContext(Dispatchers.IO) { bilibiliSession.cookieHeader() }
         if (savedCookie == null) {
-            withContext(Dispatchers.IO) { bilibiliSession.clear() }
             biliLoggedIn = false
             accountStatus = UiCopy.NOT_LOGGED_IN
         } else {
-            val valid = withContext(Dispatchers.IO) { BilibiliSessionStore.isValid(savedCookie, client) }
-            if (valid) {
-                biliLoggedIn = true
-                accountStatus = UiCopy.SESSION_SAVED
-            } else {
-                withContext(Dispatchers.IO) { bilibiliSession.clear() }
-                biliLoggedIn = false
-                accountStatus = UiCopy.LOGIN_EXPIRED
+            when (withContext(Dispatchers.IO) { BilibiliSessionStore.checkSession(savedCookie, client) }) {
+                SessionCheck.VALID -> { biliLoggedIn = true; accountStatus = UiCopy.SESSION_SAVED }
+                SessionCheck.EXPIRED -> {
+                    withContext(Dispatchers.IO) { bilibiliSession.clear() }
+                    biliLoggedIn = false
+                    accountStatus = UiCopy.LOGIN_EXPIRED
+                    loginMessage = UiCopy.LOGIN_EXPIRED
+                }
+                SessionCheck.UNAVAILABLE -> {
+                    biliLoggedIn = true
+                    accountStatus = UiCopy.SESSION_UNVERIFIED
+                    loginMessage = "暂时无法验证，本机登录会话已保留。"
+                }
             }
         }
     }
@@ -484,14 +491,16 @@ private fun VideoParserScreen(initial: String) {
                         info.platform, info.images.size, standaloneVariants.isNotEmpty()
                     )
                     fun saveVideoVariant(variant: MediaVariant, displayName: String, historyTitle: String) {
+                        val gif = info.platform == VideoPlatform.X && variant.animatedGif
                         scope.launch {
                             if (downloading) return@launch
                             var lastPostedPercent = 0
                             runSaveAction(
                                 setBusy = { downloading = it; if (it) downloadPercent = null },
                                 action = {
+                                    requireWriteAccess()
                                     downloadPercent = 0
-                                    status = "正在保存视频 · ${variant.label}…"
+                                    status = if (gif) "正在保存 GIF…" else "正在保存视频 · ${variant.label}…"
                                     downloadRepository.download(variant, displayName, info.platform) { done, total ->
                                         progressPercentIfChanged(lastPostedPercent, done, total)?.let { percent ->
                                             lastPostedPercent = percent
@@ -505,7 +514,7 @@ private fun VideoParserScreen(initial: String) {
                                         history.clear()
                                         history.addAll(historyStore.list())
                                         downloadPercent = 100
-                                        status = "已保存视频至 Movies/VideoParser · ${variant.label}"
+                                        status = if (gif) "已保存 GIF 至 Pictures/VideoParser" else "已保存视频至 Movies/VideoParser · ${variant.label}"
                                     },
                                     onFailure = { error ->
                                         downloadPercent = null
@@ -526,7 +535,7 @@ private fun VideoParserScreen(initial: String) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("解析结果", Modifier.weight(1f), fontSize = AppUi.sectionTitle, fontWeight = FontWeight.SemiBold, color = palette.mainText)
+                                Text("解析结果", Modifier.weight(1f), fontSize = NexioTheme.textStyles.headline1.fontSize, fontWeight = FontWeight.SemiBold, color = palette.mainText)
                                 PlatformBadge(when (info.platform) {
                                     VideoPlatform.BILIBILI -> "哔哩哔哩"
                                     VideoPlatform.DOUYIN -> "抖音 · 无水印"
@@ -535,7 +544,7 @@ private fun VideoParserScreen(initial: String) {
                                 })
                             }
                             if (authorSecUid != null) {
-                                Text(status, Modifier.fillMaxWidth(), fontSize = AppUi.caption,
+                                Text(status, Modifier.fillMaxWidth(), fontSize = NexioTheme.textStyles.footnote1.fontSize,
                                     color = palette.bodyText)
                                 if (downloading) ProgressBar(
                                     progress = downloadPercent?.coerceIn(0, 100)?.div(100f),
@@ -553,6 +562,7 @@ private fun VideoParserScreen(initial: String) {
                             if (info.images.isNotEmpty()) {
                                 ImageGalleryPanel(
                                     info = info, client = coverClient, downloader = downloadRepository,
+                                    requireWriteAccess = requireWriteAccess,
                                     qualityChoices = qualityChoices, downloading = downloading,
                                     onBusy = { downloading = it; downloadPercent = null },
                                     onStatus = { status = it },
@@ -595,7 +605,7 @@ private fun VideoParserScreen(initial: String) {
                                 Text(
                                     info.title,
                                     Modifier.fillMaxWidth(),
-                                    fontSize = AppUi.sectionTitle,
+                                    fontSize = NexioTheme.textStyles.headline1.fontSize,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.mainText,
                                     maxLines = 4,
@@ -622,7 +632,7 @@ private fun VideoParserScreen(initial: String) {
                                     }
                                 )
                                 AppButton(
-                                    text = if (downloading) UiCopy.SAVING else "保存视频",
+                                    text = if (downloading) UiCopy.SAVING else if (selectedVariant.animatedGif) "保存 GIF" else "保存视频",
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                                     onClick = {
                                         saveVideoVariant(selectedVariant, "${info.title} - ${selectedVariant.label}", info.title)
@@ -663,6 +673,7 @@ private fun VideoParserScreen(initial: String) {
                     }
                     val selectedStatus = when {
                         selectedChecking -> "检查中"
+                        loginPlatform == LoginPlatform.BILIBILI && accountStatus == UiCopy.SESSION_UNVERIFIED -> UiCopy.SESSION_UNVERIFIED
                         selectedLoggedIn -> "已登录"
                         else -> UiCopy.NOT_LOGGED_IN
                     }
@@ -680,7 +691,7 @@ private fun VideoParserScreen(initial: String) {
                         Text(
                             selectedMessage,
                             Modifier.fillMaxWidth(),
-                            fontSize = AppUi.caption,
+                            fontSize = NexioTheme.textStyles.footnote1.fontSize,
                             color = palette.mutedText
                         )
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -704,7 +715,6 @@ private fun VideoParserScreen(initial: String) {
                                         }
                                     }
                                 },
-                                enabled = !selectedChecking && !busy && !downloading,
                                 colors = ButtonDefaults.buttonColorsPrimary()
                             )
                             AppButton(
@@ -747,8 +757,8 @@ private fun VideoParserScreen(initial: String) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("分享链接", fontSize = AppUi.sectionTitle, fontWeight = FontWeight.SemiBold, color = palette.mainText)
-                                Text("支持视频、图文、小说及作者主页", fontSize = AppUi.caption, color = palette.mutedText)
+                                Text("分享链接", fontSize = NexioTheme.textStyles.headline1.fontSize, fontWeight = FontWeight.SemiBold, color = palette.mainText)
+                                Text("支持视频、图文、小说及作者主页", fontSize = NexioTheme.textStyles.footnote1.fontSize, color = palette.mutedText)
                             }
                         }
                         AppTextField(
@@ -769,12 +779,10 @@ private fun VideoParserScreen(initial: String) {
                                         detailOpen = false
                                         qualityChoices.clear()
                                         status = "正在解析分享内容…"
-                                        var parsingBilibili = false
                                         var parsingPixiv = false
                                         val result = try {
                                             VideoLink.parse(link).fold(
                                                 onSuccess = { parsed ->
-                                                    parsingBilibili = parsed.platform == VideoPlatform.BILIBILI
                                                     parsingPixiv = parsed.platform == VideoPlatform.PIXIV
                                                     parseMediaLink(parsed)
                                                 },
@@ -795,7 +803,9 @@ private fun VideoParserScreen(initial: String) {
                                             }
                                             is ParseResult.Success -> {
                                                 video = result.video
-                                                status = if (result.video.images.isNotEmpty() && result.video.variants.isNotEmpty()) {
+                                                status = if (result.video.images.isEmpty() && result.video.variants.isNotEmpty() && result.video.variants.all { it.animatedGif }) {
+                                                    "解析完成 · GIF 动图"
+                                                } else if (result.video.images.isNotEmpty() && result.video.variants.isNotEmpty()) {
                                                     "解析完成 · ${result.video.images.size} 张图片 · ${result.video.variants.size} 个视频选项"
                                                 } else if (result.video.images.isNotEmpty()) {
                                                     "解析完成 · ${result.video.images.size} 张图片"
@@ -816,11 +826,6 @@ private fun VideoParserScreen(initial: String) {
                                                     loginPlatform = LoginPlatform.PIXIV
                                                     pageIndex = 2
                                                     screenScrollState.animateScrollTo(0)
-                                                }
-                                                if (parsingBilibili && result.reason == ParseFailure.LOGIN_REQUIRED) {
-                                                    withContext(Dispatchers.IO) { bilibiliSession.clear() }
-                                                    biliLoggedIn = false
-                                                    accountStatus = UiCopy.LOGIN_EXPIRED
                                                 }
                                             }
                                         }
@@ -890,6 +895,7 @@ private fun VideoParserScreen(initial: String) {
                         profileId = profileId,
                         platform = authorPlatform ?: VideoPlatform.DOUYIN,
                         feedState = authorFeedState,
+                        scope = scope, requireWriteAccess = requireWriteAccess,
                         coverClient = coverClient,
                         parsePost = parseProfilePost,
                         downloader = downloadRepository,
@@ -943,16 +949,16 @@ private fun VideoParserScreen(initial: String) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("保存记录", Modifier.weight(1f), fontSize = AppUi.sectionTitle, fontWeight = FontWeight.SemiBold, color = palette.mainText)
+                            Text("保存记录", Modifier.weight(1f), fontSize = NexioTheme.textStyles.headline1.fontSize, fontWeight = FontWeight.SemiBold, color = palette.mainText)
                             AppTextButton("全部删除", enabled = history.isNotEmpty(), onClick = {
                                 historyStore.clear()
                                 history.clear()
                             })
                         }
                         if (history.isEmpty()) {
-                            Text("暂无保存记录。保存后可在此查看，移除记录不删除文件。", fontSize = AppUi.caption, color = palette.mutedText)
+                            Text("暂无保存记录。保存后可在此查看，移除记录不删除文件。", fontSize = NexioTheme.textStyles.footnote1.fontSize, color = palette.mutedText)
                         } else {
-                            Text("仅删除保存记录，已保存文件保留。", fontSize = AppUi.caption, color = palette.mutedText)
+                            Text("仅删除保存记录，已保存文件保留。", fontSize = NexioTheme.textStyles.footnote1.fontSize, color = palette.mutedText)
                             history.forEach { record ->
                                 HistoryItem(record) {
                                     historyStore.remove(record.id)
@@ -969,7 +975,7 @@ private fun VideoParserScreen(initial: String) {
                         Text(
                             "支持抖音、哔哩哔哩和 X 视频，以及抖音、X、Pixiv 图文与 Pixiv 小说。需登录或年龄确认的内容请在官方页面完成验证；付费解锁、DRM、直播和私密内容不支持。",
                             Modifier.fillMaxWidth(),
-                            fontSize = AppUi.caption,
+                            fontSize = NexioTheme.textStyles.footnote1.fontSize,
                             color = palette.mutedText
                         )
                     }
@@ -991,8 +997,9 @@ private fun VideoParserScreen(initial: String) {
                         scope.launch {
                             loginVerifying = true
                             loginMessage = "正在验证登录会话…"
-                            val saved = withContext(Dispatchers.IO) {
-                                runCatching { bilibiliSession.validateAndSave(cookie, client) }.getOrDefault(false)
+                            val check = withContext(Dispatchers.IO) { BilibiliSessionStore.checkSession(cookie, client) }
+                            val saved = check == SessionCheck.VALID && withContext(Dispatchers.IO) {
+                                runCatching { bilibiliSession.saveVerified(cookie) }.getOrDefault(false)
                             }
                             loginVerifying = false
                             if (saved) {
@@ -1001,8 +1008,11 @@ private fun VideoParserScreen(initial: String) {
                                 loginMessage = UiCopy.SESSION_SAVED_HELP
                                 loginOpen = false
                             } else {
-                                accountStatus = UiCopy.NOT_LOGGED_IN
-                                loginMessage = "未检测到有效登录会话，请在官方页面完成登录后重试。"
+                                loginMessage = when (check) {
+                                    SessionCheck.VALID -> "无法保存登录会话，请重试。"
+                                    SessionCheck.EXPIRED -> "未检测到有效会话，请在官方页面完成登录后重试。"
+                                    SessionCheck.UNAVAILABLE -> "暂时无法验证，请检查网络后点击刷新。"
+                                }
                             }
                         }
                     }
@@ -1103,22 +1113,20 @@ private fun PixivLoginDialog(
         }
     }
 
-    AppDialog(onDismissRequest = onClose, dismissible = false) {
+    AppDialog(onDismissRequest = onClose, dismissible = false, useGlassBackdrop = false, useNativeTouchWindow = true) {
         Column(
-            Modifier.fillMaxWidth().fillMaxHeight(0.92f),
+            Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Pixiv 官方登录", Modifier.weight(1f), fontSize = AppUi.sectionTitle, fontWeight = FontWeight.SemiBold, color = palette.mainText)
+                Text("Pixiv 官方登录", Modifier.weight(1f), fontSize = NexioTheme.textStyles.headline1.fontSize, fontWeight = FontWeight.SemiBold, color = palette.mainText)
                 AppCloseButton(onClose)
             }
             Text(
                 message,
                 Modifier.fillMaxWidth(),
-                fontSize = AppUi.caption,
+                fontSize = NexioTheme.textStyles.footnote1.fontSize,
                 color = palette.mutedText,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
             )
             AndroidView(
                 modifier = Modifier.fillMaxWidth().weight(1f).clip(ContinuousRoundedRectangle(10.dp)),
@@ -1154,13 +1162,14 @@ private fun PixivLoginDialog(
             AppActionRow {
                 AppButton(
                     text = if (sessionSubmitting) UiCopy.SAVING else UiCopy.CONFIRM_LOGIN,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     onClick = ::captureSession,
                     enabled = !sessionSubmitting,
                     colors = ButtonDefaults.buttonColorsPrimary()
                 )
                 AppButton(
                     text = "关闭",
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     onClick = onClose
                 )
             }
@@ -1179,12 +1188,9 @@ private fun DouyinLoginDialog(
     val cookieManager = remember { CookieManager.getInstance() }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
-    var popupHost by remember { mutableStateOf<String?>(null) }
-    var mainHost by remember { mutableStateOf("www.douyin.com") }
     fun closePopup() {
         val popup = popupWebView ?: return
         popupWebView = null
-        popupHost = null
         (popup.parent as? ViewGroup)?.removeView(popup)
         popup.stopLoading()
         popup.destroy()
@@ -1195,16 +1201,9 @@ private fun DouyinLoginDialog(
         onMessage("抖音官方登录页已关闭；作者主页读取会沿用当前 WebView 会话。")
         onClose()
     }
-    val activeHost = if (popupWebView != null) popupHost ?: "正在确认域名" else mainHost
-
     DisposableEffect(Unit) {
         onDispose {
-            popupWebView?.let { page ->
-                (page.parent as? ViewGroup)?.removeView(page)
-                page.stopLoading()
-                page.clearCache(true)
-                page.destroy()
-            }
+            closePopup()
             webView?.let { page ->
                 (page.parent as? ViewGroup)?.removeView(page)
                 page.stopLoading()
@@ -1215,26 +1214,28 @@ private fun DouyinLoginDialog(
         }
     }
 
-    AppDialog(onDismissRequest = close, dismissible = false) {
+    AppDialog(
+        onDismissRequest = close,
+        useGlassBackdrop = false,
+        useNativeTouchWindow = true
+    ) {
         Column(
-            Modifier.fillMaxWidth().fillMaxHeight(0.92f),
+            Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("抖音官方登录", Modifier.weight(1f), fontSize = AppUi.sectionTitle,
+                Text("抖音官方登录", Modifier.weight(1f), fontSize = NexioTheme.textStyles.headline1.fontSize,
                     fontWeight = FontWeight.SemiBold, color = palette.mainText)
                 AppCloseButton(close)
             }
-            Text(message, Modifier.fillMaxWidth(), fontSize = AppUi.caption,
+            Text(message, Modifier.fillMaxWidth(), fontSize = NexioTheme.textStyles.footnote1.fontSize,
                 color = palette.mutedText, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("官方页面 · $activeHost", Modifier.weight(1f), fontSize = NexioTheme.textStyles.footnote2.fontSize,
-                    color = palette.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (popupWebView != null) AppCloseButton(onClick = { closePopup() }, description = "关闭登录窗口")
-            }
-            AndroidView(
-                modifier = Modifier.fillMaxWidth().weight(1f).clip(ContinuousRoundedRectangle(10.dp)),
-                factory = { viewContext ->
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(1f).clip(ContinuousRoundedRectangle(10.dp))
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewContext ->
                     val chromeVersion = Regex("Chrome/[^ ]+")
                         .find(WebSettings.getDefaultUserAgent(viewContext))?.value ?: "Chrome/131.0.0.0"
                     val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
@@ -1243,23 +1244,22 @@ private fun DouyinLoginDialog(
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.userAgentString = userAgent
+                        settings.setSupportZoom(false)
+                        settings.builtInZoomControls = false
+                        settings.displayZoomControls = false
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = false
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         settings.setSupportMultipleWindows(true)
                         settings.javaScriptCanOpenWindowsAutomatically = false
                     }
-                    val container = FrameLayout(viewContext)
+                    val container = LoginWebViewport(viewContext)
                     val mainPage = newLoginWebView().apply {
                         webView = this
                         cookieManager.setAcceptCookie(true)
                         webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                                super.onPageStarted(view, url, favicon)
-                                val uri = url?.let(Uri::parse) ?: return
-                                if (uri.scheme == "https" && isDouyinHost(uri.host)) mainHost = uri.host.orEmpty()
-                            }
-
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 if (!request.isForMainFrame) return false
                                 val uri = request.url
@@ -1282,9 +1282,8 @@ private fun DouyinLoginDialog(
                                         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                                             super.onPageStarted(view, url, favicon)
                                             val uri = url?.let(Uri::parse) ?: return
-                                            if (uri.scheme == "https" && isDouyinHost(uri.host)) {
-                                                popupHost = uri.host
-                                            } else if (uri.scheme != "about") {
+                                            if (uri.scheme != "https" || !isDouyinHost(uri.host)) {
+                                                if (uri.scheme == "about") return
                                                 onMessage("已阻止离开抖音官方登录域名的跳转。")
                                                 view.stopLoading()
                                             }
@@ -1294,15 +1293,17 @@ private fun DouyinLoginDialog(
                                             if (!request.isForMainFrame) return false
                                             val uri = request.url
                                             val allowed = uri.scheme == "https" && isDouyinHost(uri.host)
-                                            if (allowed) popupHost = uri.host
-                                            else onMessage("已阻止离开抖音官方登录域名的跳转。")
+                                            if (!allowed) onMessage("已阻止离开抖音官方登录域名的跳转。")
                                             return !allowed
                                         }
                                     }
-                                    webChromeClient = WebChromeClient()
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onCloseWindow(window: WebView) {
+                                            if (popupWebView === window) closePopup()
+                                        }
+                                    }
                                 }
                                 popupWebView = popup
-                                popupHost = null
                                 container.addView(
                                     popup,
                                     FrameLayout.LayoutParams(
@@ -1316,15 +1317,6 @@ private fun DouyinLoginDialog(
                                 return true
                             }
 
-                            override fun onCloseWindow(window: WebView) {
-                                (window.parent as? ViewGroup)?.removeView(window)
-                                if (popupWebView === window) {
-                                    popupWebView = null
-                                    popupHost = null
-                                }
-                                window.stopLoading()
-                                window.destroy()
-                            }
                         }
                     }
                     container.addView(
@@ -1337,28 +1329,24 @@ private fun DouyinLoginDialog(
                     mainPage.loadUrl(DOUYIN_LOGIN_URL)
                     container
                 },
-                update = {}
-            )
-            Text(
-                "在官方页面点击“登录”并完成验证，再点“完成”。应用不读取密码。",
-                Modifier.fillMaxWidth(), fontSize = NexioTheme.textStyles.footnote2.fontSize, color = palette.mutedText
-            )
+                    update = {}
+                )
+            }
             AppActionRow {
                 AppButton(
-                    text = "重新打开",
+                    text = "刷新",
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     onClick = { closePopup(); webView?.loadUrl(DOUYIN_LOGIN_URL) }
                 )
                 AppButton(
-                    text = "完成",
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                    onClick = close,
-                    colors = ButtonDefaults.buttonColorsPrimary()
+                    text = "关闭",
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    onClick = close
                 )
             }
         }
     }
 }
-
 private val LoginPlatform.label: String
     get() = when (this) {
         LoginPlatform.BILIBILI -> "哔哩哔哩"
@@ -1470,16 +1458,20 @@ private fun BilibiliLoginDialog(
         }
     }
 
-    AppDialog(onDismissRequest = onClose) {
+    AppDialog(
+        onDismissRequest = onClose,
+        useGlassBackdrop = false,
+        useNativeTouchWindow = true
+    ) {
         Column(
-        Modifier.fillMaxWidth().fillMaxHeight(0.92f),
+        Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "哔哩哔哩官方登录",
                     Modifier.weight(1f),
-                    fontSize = AppUi.sectionTitle,
+                    fontSize = NexioTheme.textStyles.headline1.fontSize,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.mainText
                 )
@@ -1488,10 +1480,8 @@ private fun BilibiliLoginDialog(
             Text(
                 message,
                 Modifier.fillMaxWidth(),
-                fontSize = AppUi.caption,
+                fontSize = NexioTheme.textStyles.footnote1.fontSize,
                 color = palette.mutedText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
             )
             if (verifying) ProgressBar(progress = null, modifier = Modifier.fillMaxWidth())
             AndroidView(
@@ -1551,6 +1541,7 @@ private fun BilibiliLoginDialog(
             AppActionRow {
                 AppButton(
                     text = "刷新",
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     onClick = {
                         candidateSent = false
                         passwordLoginAttempted = false
@@ -1561,6 +1552,7 @@ private fun BilibiliLoginDialog(
                 )
                 AppButton(
                     text = "关闭",
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     onClick = onClose
                 )
             }
@@ -1715,7 +1707,7 @@ private fun AppHeader() {
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("视频解析", fontSize = NexioTheme.textStyles.title2.fontSize, fontWeight = FontWeight.Bold, color = palette.mainText)
-            Text("解析分享内容，选择清晰度并保存", fontSize = AppUi.caption, color = palette.mutedText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("解析分享内容，选择清晰度并保存", fontSize = NexioTheme.textStyles.footnote1.fontSize, color = palette.mutedText, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1789,7 +1781,7 @@ private fun HistoryItem(record: DownloadRecord, onRemove: () -> Unit) {
                 }
             }
             Column(Modifier.weight(1f).padding(top = 1.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(record.title, fontSize = AppUi.caption, color = palette.bodyText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(record.title, fontSize = NexioTheme.textStyles.footnote1.fontSize, color = palette.bodyText, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
                     "$completedAt · 已保存",
                     fontSize = NexioTheme.textStyles.footnote2.fontSize,

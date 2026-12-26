@@ -35,13 +35,12 @@ class DouyinParser(
         client.newBuilder().cookieJar(anonymousCookieJar).followRedirects(false).followSslRedirects(false).build()
     }
     private val successfulParses = ExpiringLruCache<String, ParseResult.Success>(32, 60_000_000_000L)
+    private val shareAliases = ExpiringLruCache<String, String>(32, 60_000_000_000L)
 
     override suspend fun parse(link: VideoLink): ParseResult {
         val cacheKey = successfulParseCacheKey(link)
-        successfulParses[cacheKey]?.let { return it }
-        val result = parseUncached(link)
-        if (result is ParseResult.Success) successfulParses.put(cacheKey, result)
-        return result
+        successfulParses[shareAliases[cacheKey] ?: cacheKey]?.let { return it }
+        return parseUncached(link, cacheKey)
     }
 
     private fun successfulParseCacheKey(link: VideoLink): String {
@@ -54,72 +53,17 @@ class DouyinParser(
         return "${link.platform}:$kind:$id"
     }
 
-    private suspend fun parseUncached(link: VideoLink): ParseResult = withContext(Dispatchers.IO) {
+    private suspend fun parseUncached(link: VideoLink, inputKey: String): ParseResult = withContext(Dispatchers.IO) {
         try {
             val session = anonymousSessionClient
             val uri = resolveVideoUri(link.uri, session) ?: return@withContext failure(ParseFailure.INVALID_LINK)
             val resolved = VideoLink.parse(uri.toString()).getOrNull() ?: return@withContext failure(ParseFailure.INVALID_LINK)
             val id = resolved.id ?: return@withContext failure(ParseFailure.INVALID_LINK)
             if (resolved.kind == "USER") return@withContext ParseResult.Profile(VideoPlatform.DOUYIN, id)
-            val isNote = uri.path.contains("/note/") || uri.path.contains("/share/slides/")
-            val referer = URI(uri.scheme, uri.authority, uri.path, null, null).toString()
-            val context = RustCore.json(mapOf("id" to id, "referer" to referer, "note" to isNote))
-            val request = Request.Builder().url(uri.toString()).header("User-Agent", USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8").header("Referer", "https://www.iesdouyin.com/").build()
-            val page = requestMedia(request, 4, context, session)
-            var detail = if (isNote) {
-                if (page == null) fetchNote(id, uri, context, session) else null
-            } else fetchVideo(id, uri, context, session)
-            var media = page ?: detail
-            if (isNote && media?.images?.isNotEmpty() == true &&
-                (media.variants.isNotEmpty() || media.images.any { it.motionVariants.isNotEmpty() })) {
-                val images = probeMotionImageVariants(media.images, id, referer, session)
-                return@withContext ParseResult.Success(VideoInfo(
-                    VideoPlatform.DOUYIN, id, media.title, media.author, media.coverUrl,
-                    media.variants, images
-                ))
-            }
-            if (isNote) {
-                val videoContext = RustCore.json(mapOf("id" to id, "referer" to referer, "note" to false))
-                detail = fetchVideo(id, uri, videoContext, session)
-                val hasMotionVideo = media?.variants?.isNotEmpty() == true || detail?.variants?.isNotEmpty() == true ||
-                    media?.images.orEmpty().any { it.motionVariants.isNotEmpty() } ||
-                    detail?.images.orEmpty().any { it.motionVariants.isNotEmpty() }
-                if (!hasMotionVideo) {
-                    val images = mergeImages(media?.images.orEmpty(), detail?.images.orEmpty())
-                    if (images.isNotEmpty()) {
-                        val imageMedia = media?.takeIf { it.images.isNotEmpty() } ?: detail!!
-                        return@withContext ParseResult.Success(VideoInfo(
-                            VideoPlatform.DOUYIN, id, imageMedia.title, imageMedia.author,
-                            imageMedia.coverUrl ?: images.firstOrNull()?.url, emptyList(), images
-                        ))
-                    }
-                    if (detail == null) {
-                        return@withContext failure(if (media == null) ParseFailure.PLATFORM_BLOCKED else ParseFailure.NO_MEDIA)
-                    }
-                    return@withContext failure(ParseFailure.NO_MEDIA)
-                }
-                if (media == null) media = detail
-            }
-            val resolvedMedia = media ?: return@withContext failure(ParseFailure.PLATFORM_BLOCKED)
-            val available = if (detail == null || detail === resolvedMedia) MergedVariants(resolvedMedia.variants, resolvedMedia.maxEdge)
-                else merge(detail.variants + resolvedMedia.variants)
-            val playback = detail?.takeIf { it.mediaId != null } ?: resolvedMedia
-            val verified = probeDouyinPlaybackVariants(
-                playback.mediaId, playback.sourceEdge, id, referer, session, USER_AGENT, available.maxEdge
-            )
-            val variants = if (verified.isEmpty()) available.variants else merge(verified + available.variants).variants
-            val usable = variants.ifEmpty { listOfNotNull(detail?.fallbackVariant ?: resolvedMedia.fallbackVariant) }
-            val images = probeMotionImageVariants(
-                mergeImages(resolvedMedia.images, detail?.images.orEmpty()), id, referer, session
-            )
-            if (usable.isEmpty() && images.isEmpty()) return@withContext failure(ParseFailure.NO_MEDIA)
-            ParseResult.Success(VideoInfo(
-                VideoPlatform.DOUYIN, id, resolvedMedia.title, resolvedMedia.author,
-                resolvedMedia.coverUrl ?: detail?.coverUrl ?: images.firstOrNull()?.url,
-                usable, images
-            ))
+            val canonical = successfulParseCacheKey(resolved)
+            if (inputKey != canonical) shareAliases.put(inputKey, canonical)
+            successfulParses[canonical]?.let { return@withContext it }
+            parseResolved(uri, id, session).also { if (it is ParseResult.Success) successfulParses.put(canonical, it) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -127,24 +71,102 @@ class DouyinParser(
         }
     }
 
+    private suspend fun parseResolved(uri: URI, id: String, session: OkHttpClient): ParseResult {
+        val isNote = uri.path.contains("/note/") || uri.path.contains("/share/slides/")
+        val referer = URI(uri.scheme, uri.authority, uri.path, null, null).toString()
+        val context = RustCore.json(mapOf("id" to id, "referer" to referer, "note" to isNote))
+        val request = Request.Builder().url(uri.toString()).header("User-Agent", USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8").header("Referer", "https://www.iesdouyin.com/").build()
+        val page = requestMedia(request, 4, context, session)
+        var detail = if (isNote) {
+            if (page == null) fetchNote(id, uri, context, session) else null
+        } else fetchVideo(id, uri, context, session)
+        var media = page ?: detail
+        if (isNote && media?.images?.isNotEmpty() == true &&
+            (media.variants.isNotEmpty() || media.images.any { it.motionVariants.isNotEmpty() })) {
+            val images = probeMotionImageVariants(media.images, id, referer, session)
+            return ParseResult.Success(VideoInfo(
+                VideoPlatform.DOUYIN, id, media.title, media.author, media.coverUrl,
+                media.variants, images
+            ))
+        }
+        if (isNote) {
+            val videoContext = RustCore.json(mapOf("id" to id, "referer" to referer, "note" to false))
+            detail = fetchVideo(id, uri, videoContext, session)
+            val hasMotionVideo = media?.variants?.isNotEmpty() == true || detail?.variants?.isNotEmpty() == true ||
+                media?.images.orEmpty().any { it.motionVariants.isNotEmpty() } ||
+                detail?.images.orEmpty().any { it.motionVariants.isNotEmpty() }
+            if (!hasMotionVideo) {
+                val images = mergeImages(media?.images.orEmpty(), detail?.images.orEmpty())
+                if (images.isNotEmpty()) {
+                    val imageMedia = media?.takeIf { it.images.isNotEmpty() } ?: detail!!
+                    return ParseResult.Success(VideoInfo(
+                        VideoPlatform.DOUYIN, id, imageMedia.title, imageMedia.author,
+                        imageMedia.coverUrl ?: images.firstOrNull()?.url, emptyList(), images
+                    ))
+                }
+                if (detail == null) {
+                    return failure(if (media == null) ParseFailure.PLATFORM_BLOCKED else ParseFailure.NO_MEDIA)
+                }
+                return failure(ParseFailure.NO_MEDIA)
+            }
+            if (media == null) media = detail
+        }
+        val resolvedMedia = media ?: return failure(ParseFailure.PLATFORM_BLOCKED)
+        val available = if (detail == null || detail === resolvedMedia) MergedVariants(resolvedMedia.variants, resolvedMedia.maxEdge)
+            else merge(detail.variants + resolvedMedia.variants)
+        val playback = detail?.takeIf { it.mediaId != null } ?: resolvedMedia
+        val verified = probeDouyinPlaybackVariants(
+            playback.mediaId, playback.sourceEdge, id, referer, session, USER_AGENT, available.maxEdge
+        )
+        val variants = if (verified.isEmpty()) available.variants else merge(verified + available.variants).variants
+        val usable = variants.ifEmpty { listOfNotNull(detail?.fallbackVariant ?: resolvedMedia.fallbackVariant) }
+        val images = probeMotionImageVariants(
+            mergeImages(resolvedMedia.images, detail?.images.orEmpty()), id, referer, session
+        )
+        if (usable.isEmpty() && images.isEmpty()) return failure(ParseFailure.NO_MEDIA)
+        return ParseResult.Success(VideoInfo(
+            VideoPlatform.DOUYIN, id, resolvedMedia.title, resolvedMedia.author,
+            resolvedMedia.coverUrl ?: detail?.coverUrl ?: images.firstOrNull()?.url,
+            usable, images
+        ))
+    }
+
     private fun merge(variants: List<MediaVariant>): MergedVariants =
         requireNotNull(RustCore.decode("merge", RustCore.json(variants), MergedVariants::class.java))
 
     private fun mergeImages(first: List<MediaImage>, second: List<MediaImage>): List<MediaImage> {
-        val images = linkedMapOf<String, MediaImage>()
-        for (image in first.asSequence() + second.asSequence()) {
-            val previous = images[image.url]
-            images[image.url] = when {
-                previous == null -> image
-                previous.motionVariants.isEmpty() && image.motionVariants.isEmpty() && image.motionMediaId == null -> previous
-                else -> previous.copy(
-                    motionVariants = merge(previous.motionVariants + image.motionVariants).variants,
-                    motionMediaId = previous.motionMediaId ?: image.motionMediaId,
-                    motionSourceEdge = maxOf(previous.motionSourceEdge, image.motionSourceEdge)
-                )
+        if (first.isEmpty()) return second
+        if (second.isEmpty() || first === second) return first
+        val images = first.toMutableList()
+        // Only match across sources, never by position, filename, or the generated image-N ID.
+        val byAsset = first.indices.filter { first[it].id.startsWith("asset:") }.groupBy { first[it].id }
+        val byUrl = first.indices.associateBy { first[it].url }
+        val matched = BooleanArray(first.size)
+        for (image in second) {
+            val index = byUrl[image.url]?.takeUnless { i ->
+                matched[i] || (first[i].id.startsWith("asset:") && image.id.startsWith("asset:") && first[i].id != image.id)
+            } ?: byAsset[image.id]?.firstOrNull { !matched[it] }
+            if (index == null) {
+                images.add(image)
+                continue
             }
+            matched[index] = true
+            val previous = first[index]
+            val mirrors = (previous.fallbackUrls + image.url + image.fallbackUrls).distinct().filterNot { it == previous.url }
+            images[index] = previous.copy(
+                fallbackUrls = mirrors,
+                motionVariants = when {
+                    image.motionVariants.isEmpty() -> previous.motionVariants
+                    previous.motionVariants.isEmpty() -> image.motionVariants
+                    else -> merge(previous.motionVariants + image.motionVariants).variants
+                },
+                motionMediaId = previous.motionMediaId ?: image.motionMediaId,
+                motionSourceEdge = maxOf(previous.motionSourceEdge, image.motionSourceEdge)
+            )
         }
-        return images.values.toList()
+        return images
     }
 
     private suspend fun probeMotionImageVariants(
